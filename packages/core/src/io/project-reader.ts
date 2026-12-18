@@ -1,3 +1,4 @@
+import { ProjectIOError } from './errors.js';
 import { Document } from '../document.js';
 import type { Component } from '../properties/component.js';
 import type { ProjectSettings } from '../types/settings.js';
@@ -8,7 +9,7 @@ import { readComponentXml } from './component-xml-reader.js';
 import type { ProjectDiagnostic } from '../validation.js';
 import type { ProjectReadOptions, ProjectReadResult } from './project-io-contracts.js';
 import { readProjectDirectory } from './project-reader-discovery.js';
-import { getProjectComponentExtras, linkPackageBranchItems, readPackageDescription } from './project-package-reader.js';
+import { linkPackageBranchItems, readPackageDescription } from './project-package-reader.js';
 import { hydratePackageImageSizes, hydratePackageResourceBytes } from './project-resource-hydration.js';
 import { validateComponentXmlValues } from './project-component-xml-validation.js';
 
@@ -23,11 +24,23 @@ interface FairyProjectDescriptionNode extends XmlNode {
 	version?: string;
 }
 
-function assignSetting(
-	settings: ProjectSettings,
-	key: ProjectSettingKey,
-	value: unknown,
-): void {
+// The editor also serializes derived accessors into some sidecars: SettingsBase.fileName repeats the
+// sidecar name, and GlobalPublishSettings.include2x/3x/4x mirror includeHighResolution bits.
+const DERIVED_SETTING_KEYS: Partial<Record<ProjectSettingKey, readonly string[]>> = {
+	publish: ['fileName', 'include2x', 'include3x', 'include4x'],
+	common: ['fileName'],
+	adaptation: ['fileName'],
+};
+
+function withoutDerivedSettingKeys(key: ProjectSettingKey, value: unknown): unknown {
+	const derivedKeys = DERIVED_SETTING_KEYS[key];
+	if (!derivedKeys || typeof value !== 'object' || value === null || Array.isArray(value)) return value;
+	const stored: Record<string, unknown> = { ...value };
+	for (const derivedKey of derivedKeys) delete stored[derivedKey];
+	return stored;
+}
+
+function assignSetting(settings: ProjectSettings, key: ProjectSettingKey, value: unknown): void {
 	switch (key) {
 		case 'publish':
 			settings.publish = value as ProjectSettings['publish'];
@@ -70,15 +83,17 @@ export class ProjectReader {
 			return {
 				document,
 				diagnostics,
-				complete: !diagnostics.some((diagnostic) => [
-					'invalid_project_xml',
-					'invalid_package_xml',
-					'invalid_branch_package_xml',
-					'invalid_component_xml',
-					'invalid_settings_json',
-					'unreadable_source',
-					'unsupported_resource_kind',
-				].includes(diagnostic.code)),
+				complete: !diagnostics.some((diagnostic) =>
+					[
+						'invalid_project_xml',
+						'invalid_package_xml',
+						'invalid_branch_package_xml',
+						'invalid_component_xml',
+						'invalid_settings_json',
+						'unreadable_source',
+						'unsupported_resource_kind',
+					].includes(diagnostic.code),
+				),
 			};
 		} catch (error) {
 			diagnostics.push({
@@ -128,7 +143,7 @@ export class ProjectReader {
 
 		// 3. Scan packages
 		const assetsPath = fs.join(basePath, 'assets');
-		const packageDirs = await readProjectDirectory(fs, assetsPath, { diagnostics, optional: true }) ?? [];
+		const packageDirs = (await readProjectDirectory(fs, assetsPath, { diagnostics, optional: true })) ?? [];
 
 		for (const dirName of packageDirs) {
 			const pkgXmlPath = fs.join(assetsPath, dirName, 'package.xml');
@@ -155,10 +170,9 @@ export class ProjectReader {
 		linkPackageBranchItems(doc);
 
 		// 4. Parse component XMLs (second pass, after all resources registered)
-		for (const [_key, resource] of ctx.resourceMap) {
+		for (const [resource, compPath] of ctx.componentPaths) {
 			if (resource.propertyType !== 'Component') continue;
 			const comp = resource as Component;
-			const compPath = getProjectComponentExtras(comp)._filePath;
 			if (!compPath) continue;
 
 			try {
@@ -166,7 +180,8 @@ export class ProjectReader {
 				if (diagnostics) {
 					assertWellFormedXml(compContent);
 					const componentNode = getXmlNode<XmlNode>(parseXML(compContent).component);
-					if (!componentNode) throw new Error('Component XML must contain a component root element.');
+					if (!componentNode)
+						throw new ProjectIOError('Component XML must contain a component root element.');
 					validateComponentXmlValues(ctx, comp, compPath, componentNode);
 				}
 				readComponentXml(ctx, comp, compContent);
@@ -174,7 +189,7 @@ export class ProjectReader {
 				ctx.logger.warn(`Failed to parse component: ${compPath} — ${err}`);
 				ctx.addDiagnostic({
 					severity: 'error',
-					code: await fs.exists(compPath) ? 'invalid_component_xml' : 'missing_source',
+					code: (await fs.exists(compPath)) ? 'invalid_component_xml' : 'missing_source',
 					path: `components.${comp.getId()}`,
 					message: `Failed to read component "${comp.getName()}": ${err instanceof Error ? err.message : String(err)}`,
 					resourceId: comp.getId(),
@@ -192,7 +207,10 @@ export class ProjectReader {
 		collectDiagnostics = false,
 	): Promise<string[]> {
 		const fs = this._fs;
-		const dirNames = await readProjectDirectory(fs, ctx.basePath, { diagnostics: collectDiagnostics ? ctx.diagnostics : undefined }) ?? [];
+		const dirNames =
+			(await readProjectDirectory(fs, ctx.basePath, {
+				diagnostics: collectDiagnostics ? ctx.diagnostics : undefined,
+			})) ?? [];
 
 		const branchNames = dirNames
 			.filter((dirName) => dirName.startsWith('assets_') && dirName.length > 'assets_'.length)
@@ -201,7 +219,10 @@ export class ProjectReader {
 
 		for (const branchName of branchNames) {
 			const branchAssetsPath = fs.join(ctx.basePath, `assets_${branchName}`);
-			const packageDirs = await readProjectDirectory(fs, branchAssetsPath, { diagnostics: collectDiagnostics ? ctx.diagnostics : undefined }) ?? [];
+			const packageDirs =
+				(await readProjectDirectory(fs, branchAssetsPath, {
+					diagnostics: collectDiagnostics ? ctx.diagnostics : undefined,
+				})) ?? [];
 
 			for (const dirName of packageDirs) {
 				const pkgXmlPath = fs.join(branchAssetsPath, dirName, 'package_branch.xml');
@@ -241,7 +262,7 @@ export class ProjectReader {
 			try {
 				if (await fs.exists(filePath)) {
 					const content = await fs.readFile(filePath);
-					assignSetting(ctx.settings, key, JSON.parse(content));
+					assignSetting(ctx.settings, key, withoutDerivedSettingKeys(key, JSON.parse(content)));
 				}
 			} catch (error) {
 				ctx.addDiagnostic({
@@ -258,8 +279,12 @@ export class ProjectReader {
 	}
 
 	private async _readPackage(
-		ctx: ReaderContext, dirName: string, pkgXmlPath: string, branchName = '',
-		options: ProjectReadOptions = {}, validateSyntax = false,
+		ctx: ReaderContext,
+		dirName: string,
+		pkgXmlPath: string,
+		branchName = '',
+		options: ProjectReadOptions = {},
+		validateSyntax = false,
 	): Promise<void> {
 		const parsed = await readPackageDescription(this._fs, ctx, dirName, pkgXmlPath, branchName, validateSyntax);
 		if (!parsed) return;
@@ -271,11 +296,35 @@ export class ProjectReader {
 	}
 
 	private _resolveProjectType(typeStr: string): number {
+		const normalized = typeStr.trim();
+		if (!normalized) return 0;
 		const map: Record<string, number> = {
-			Unity: 0, Flash: 1, Starling: 2, CocosCreator: 3,
-			Layabox: 4, LayaBox: 4, Egret: 5, Haxe: 6, Pixi: 7,
-			LibGDX: 8, Unreal: 9, CryEngine: 10, MonoGame: 11, Vision: 12,
+			Unity: 0,
+			Flash: 1,
+			Starling: 2,
+			CocosCreator: 3,
+			Layabox: 4,
+			LayaBox: 4,
+			Egret: 5,
+			Haxe: 6,
+			Pixi: 7,
+			PIXI: 7,
+			LibGDX: 8,
+			Unreal: 9,
+			CryEngine: 10,
+			Cry: 10,
+			MonoGame: 11,
+			Vision: 12,
+			Cocos2dx: 13,
+			Corona: 14,
+			ThreeJS: 15,
+			CreateJS: 16,
+			DOM: 17,
 		};
-		return map[typeStr] ?? 0;
+		const resolved = map[normalized];
+		if (resolved === undefined) {
+			throw new ProjectIOError(`Unsupported project type "${normalized}".`);
+		}
+		return resolved;
 	}
 }

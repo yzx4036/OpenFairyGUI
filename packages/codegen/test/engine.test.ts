@@ -42,10 +42,9 @@ test('strict mode rejects unresolved tokens and missing loops', (t) => {
 	t.throws(() => renderTemplate('hello $unknown$', { scalars: {}, loops: {} }), {
 		message: /unresolved token/u,
 	});
-	t.throws(
-		() => renderTemplate('//$for item in missing$\n$item.name$\n//$endfor$', { scalars: {}, loops: {} }),
-		{ message: /loop "missing" not provided/u },
-	);
+	t.throws(() => renderTemplate('//$for item in missing$\n$item.name$\n//$endfor$', { scalars: {}, loops: {} }), {
+		message: /loop "missing" not provided/u,
+	});
 });
 
 test('parser rejects a missing endfor directive', (t) => {

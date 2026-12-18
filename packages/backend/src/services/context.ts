@@ -17,7 +17,7 @@ import type {
 	BackendSessionLock,
 	BackendSessionSnapshot,
 	BackendSuccess,
-} from '../runtime.js';
+} from '../runtime/contracts.js';
 
 export interface BackendSessionState {
 	readonly sessionId: string;
@@ -31,6 +31,7 @@ export interface BackendSessionState {
 	readDiagnostics: import('@openfairygui/core').ProjectDiagnostic[];
 	readComplete: boolean;
 	uamFidelity: 'full' | 'unsupported';
+	uamFidelityReport?: import('../runtime/contracts.js').UamFidelityReport;
 	revision: number;
 	lastSavedRevision: number;
 	/** Package-controlled files deferred until a successful replacement project write. */
@@ -53,13 +54,32 @@ export interface BackendContext {
 }
 
 /** Borrowed data is read-only, including nested arrays and primary resource bytes. */
-export type ReadonlyData<T> = unknown extends T ? T : T extends Uint8Array
-	? Readonly<Pick<Uint8Array, 'length' | 'byteLength' | typeof Symbol.iterator>> & { readonly [index: number]: number }
-	: { readonly [K in keyof T]: ReadonlyData<T[K]> };
+export type ReadonlyData<T> = unknown extends T
+	? T
+	: T extends Uint8Array
+		? Readonly<Pick<Uint8Array, 'length' | 'byteLength' | typeof Symbol.iterator>> & {
+				readonly [index: number]: number;
+			}
+		: { readonly [K in keyof T]: ReadonlyData<T[K]> };
 
-export type SessionReadView = ReadonlyData<Pick<BackendSessionState,
-	'sessionId' | 'canonicalProjectPath' | 'canonicalPathKey' | 'project' | 'readDiagnostics' | 'readComplete'
-	| 'uamFidelity' | 'revision' | 'lastSavedRevision' | 'dirty' | 'lockHeld' | 'closed'>>;
+export type SessionReadView = ReadonlyData<
+	Pick<
+		BackendSessionState,
+		| 'sessionId'
+		| 'canonicalProjectPath'
+		| 'canonicalPathKey'
+		| 'project'
+		| 'readDiagnostics'
+		| 'readComplete'
+		| 'uamFidelity'
+		| 'uamFidelityReport'
+		| 'revision'
+		| 'lastSavedRevision'
+		| 'dirty'
+		| 'lockHeld'
+		| 'closed'
+	>
+>;
 export type SessionLookup = (sessionId: string) => SessionReadView | undefined;
 
 /** Borrow without copying the entire project before a read has checked its response budget. */

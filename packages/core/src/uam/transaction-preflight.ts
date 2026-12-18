@@ -5,9 +5,10 @@ import {
 	type UamTransactionOperation,
 	type UamTransactionSupportIssue,
 } from './transaction-contracts.js';
+import { findComponentSpec } from './transaction-shared.js';
 import {
 	pushSupportIssue,
-	validateSupportedDisplayNode,
+	validateDisplayNodePayload,
 	validateBaselineSupport,
 	validateTouchedDisplayNodeKind,
 	validateLifecyclePackageSelector,
@@ -31,8 +32,13 @@ import {
 	requiresSequentialDisplayProjection,
 } from './preflight/lifecycle.js';
 import { validateProjectedState, validateProjectedGroupState } from './preflight/projected-state.js';
+import { validateOperationShapes } from './preflight/operation-shape.js';
 
-function validateOperationPayloads(project: UamProject, operations: UamTransactionOperation[], issues: UamTransactionSupportIssue[]): void {
+function validateOperationPayloads(
+	project: UamProject,
+	operations: UamTransactionOperation[],
+	issues: UamTransactionSupportIssue[],
+): void {
 	const usesSequentialDisplayProjection = requiresSequentialDisplayProjection(operations);
 	let projectedSettings = canonicalProjectSettings(project.settings);
 	const projectedPackageSettings = new Map<string, UamPackageSettings>();
@@ -101,15 +107,12 @@ function validateOperationPayloads(project: UamProject, operations: UamTransacti
 				break;
 			case 'setResourceFolderFavorite':
 				if (!usesSequentialDisplayProjection) {
-					validateResourceFolderSelector(project, operation.selector, `${operationPath}.selector`, issues, operation.kind);
-				}
-				if (typeof operation.favorite !== 'boolean') {
-					pushSupportIssue(
+					validateResourceFolderSelector(
+						project,
+						operation.selector,
+						`${operationPath}.selector`,
 						issues,
-						'invalid_resource_payload',
-						`${operationPath}.favorite`,
-						'setResourceFolderFavorite.favorite must be boolean.',
-						{ operationKind: 'setResourceFolderFavorite' },
+						operation.kind,
 					);
 				}
 				break;
@@ -121,17 +124,13 @@ function validateOperationPayloads(project: UamProject, operations: UamTransacti
 			case 'removeResourceFolder':
 				break;
 			case 'setComponentProps': {
-				validateLifecycleComponentSelector(project, operation.selector, `${operationPath}.selector`, issues, operation.kind);
-				if (!operation.props || typeof operation.props !== 'object' || Array.isArray(operation.props)) {
-					pushSupportIssue(
-						issues,
-						'invalid_component_payload',
-						`${operationPath}.props`,
-						'setComponentProps.props must be an object.',
-						{ operationKind: operation.kind },
-					);
-					break;
-				}
+				validateLifecycleComponentSelector(
+					project,
+					operation.selector,
+					`${operationPath}.selector`,
+					issues,
+					operation.kind,
+				);
 				const keys = Object.keys(operation.props);
 				if (keys.length === 0 || keys.some((key) => key !== 'size' && key !== 'properties')) {
 					pushSupportIssue(
@@ -144,13 +143,14 @@ function validateOperationPayloads(project: UamProject, operations: UamTransacti
 				}
 				if (operation.props.size !== undefined) {
 					const size = operation.props.size;
-					if (!size
-						|| typeof size !== 'object'
-						|| Object.keys(size).length !== 2
-						|| !Number.isFinite(size.width)
-						|| size.width < 0
-						|| !Number.isFinite(size.height)
-						|| size.height < 0
+					if (
+						!size ||
+						typeof size !== 'object' ||
+						Object.keys(size).length !== 2 ||
+						!Number.isFinite(size.width) ||
+						size.width < 0 ||
+						!Number.isFinite(size.height) ||
+						size.height < 0
 					) {
 						pushSupportIssue(
 							issues,
@@ -161,8 +161,9 @@ function validateOperationPayloads(project: UamProject, operations: UamTransacti
 						);
 					}
 				}
-				if (operation.props.properties !== undefined
-					&& !isValidUamComponentProperties(operation.props.properties)
+				if (
+					operation.props.properties !== undefined &&
+					!isValidUamComponentProperties(operation.props.properties)
 				) {
 					pushSupportIssue(
 						issues,
@@ -176,7 +177,13 @@ function validateOperationPayloads(project: UamProject, operations: UamTransacti
 			}
 			case 'setDisplayNodeProps':
 				if (usesSequentialDisplayProjection) break;
-				validateTouchedDisplayNodeKind(project, operation.selector, `${operationPath}.selector.displayNodeId`, issues, operation.kind);
+				validateTouchedDisplayNodeKind(
+					project,
+					operation.selector,
+					`${operationPath}.selector.displayNodeId`,
+					issues,
+					operation.kind,
+				);
 				validateDisplayPropsPayload(operation, project, operationPath, issues);
 				break;
 			case 'attachDisplayNode':
@@ -190,13 +197,55 @@ function validateOperationPayloads(project: UamProject, operations: UamTransacti
 						{ operationKind: operation.kind },
 					);
 				}
-				validateSupportedDisplayNode(operation.node, operation.selector.packageId, `${operationPath}.node`, issues, {
-					operationKind: operation.kind,
-				});
+				validateDisplayNodePayload(
+					operation.node,
+					operation.selector.packageId,
+					`${operationPath}.node`,
+					issues,
+					{
+						operationKind: operation.kind,
+					},
+				);
 				break;
 			case 'detachDisplayNode':
 				if (usesSequentialDisplayProjection) break;
-				validateTouchedDisplayNodeKind(project, operation.selector, `${operationPath}.selector.displayNodeId`, issues, operation.kind);
+				validateTouchedDisplayNodeKind(
+					project,
+					operation.selector,
+					`${operationPath}.selector.displayNodeId`,
+					issues,
+					operation.kind,
+				);
+				break;
+			case 'moveDisplayNode':
+				if (usesSequentialDisplayProjection) break;
+				validateTouchedDisplayNodeKind(
+					project,
+					operation.selector,
+					`${operationPath}.selector.displayNodeId`,
+					issues,
+					operation.kind,
+				);
+				if (!Number.isInteger(operation.toIndex) || operation.toIndex < 0) {
+					pushSupportIssue(
+						issues,
+						'invalid_attach_index',
+						`${operationPath}.toIndex`,
+						'moveDisplayNode.toIndex must be a non-negative integer.',
+						{ operationKind: operation.kind },
+					);
+				} else {
+					const component = findComponentSpec(project, operation.selector);
+					if (component && operation.toIndex >= component.component.displayList.length) {
+						pushSupportIssue(
+							issues,
+							'invalid_attach_index',
+							`${operationPath}.toIndex`,
+							`moveDisplayNode.toIndex must be between 0 and ${Math.max(0, component.component.displayList.length - 1)}.`,
+							{ operationKind: operation.kind },
+						);
+					}
+				}
 				break;
 			case 'addController':
 			case 'updateController':
@@ -222,53 +271,66 @@ function validateOperationPayloads(project: UamProject, operations: UamTransacti
 			case 'removeComponent':
 			case 'moveComponent':
 				break;
-			default: {
-				const unknownOperation = operation as { kind?: unknown };
-				pushSupportIssue(
-					issues,
-					'unsupported_operation',
-					`${operationPath}.kind`,
-					`Unsupported transaction operation "${String(unknownOperation.kind)}".`,
-				);
-				break;
-			}
 		}
 	}
+}
+
+function runTransactionSupportChecks(
+	project: UamProject,
+	operations: UamTransactionOperation[] | undefined,
+	baselineNormalized: boolean,
+): { issues: UamTransactionSupportIssue[]; projected?: UamProject } {
+	const issues: UamTransactionSupportIssue[] = [];
+	if (operations === undefined) {
+		validateBaselineSupport(project, issues);
+		return { issues };
+	}
+	if (!validateOperationShapes(operations, issues)) return { issues };
+	const lifecycleOnly = validateLifecycleBatchCompatibility(operations, issues);
+	validateOperationPayloads(project, operations, issues);
+	if (lifecycleOnly && requiresSequentialDisplayProjection(operations)) {
+		validateLifecycleOperationPayloads(project, operations, issues);
+	}
+	validateProjectedGroupState(project, operations, issues, { baselineNormalized });
+	const projected = validateProjectedState(project, operations, issues, { baselineNormalized });
+	return { issues, projected };
 }
 
 export function validateTransactionSupport(
 	project: UamProject,
 	operations?: UamTransactionOperation[],
 ): UamTransactionSupportIssue[] {
-	const issues: UamTransactionSupportIssue[] = [];
-	if (operations === undefined) {
-		validateBaselineSupport(project, issues);
-		return issues;
-	}
-	const lifecycleOnly = validateLifecycleBatchCompatibility(operations, issues);
-	validateOperationPayloads(project, operations, issues);
-	if (
-		lifecycleOnly
-		&& requiresSequentialDisplayProjection(operations)
-	) {
-		validateLifecycleOperationPayloads(project, operations, issues);
-	}
-	validateProjectedGroupState(project, operations, issues);
-	validateProjectedState(project, operations, issues);
-	return issues;
+	return runTransactionSupportChecks(project, operations, false).issues;
 }
 
-export function assertTransactionSupported(
-	project: UamProject,
-	operations?: UamTransactionOperation[],
-): void {
-	const issues = validateTransactionSupport(project, operations);
-	if (issues.length === 0) return;
-	throw new UamTransactionError(
+function transactionUnsupportedError(issues: UamTransactionSupportIssue[]): UamTransactionError {
+	return new UamTransactionError(
 		`Phase A transaction support check failed:\n${issues.map((issue) => `- ${issue.path}: ${issue.message}`).join('\n')}`,
 		{
 			code: 'transaction_unsupported',
+			opIndex: issues[0].operationIndex,
+			opId: issues[0].operationId,
+			opKind: issues[0].operationKind,
 			issues,
 		},
 	);
+}
+
+export function assertTransactionOperationShapes(operations: unknown): asserts operations is UamTransactionOperation[] {
+	const issues: UamTransactionSupportIssue[] = [];
+	if (!validateOperationShapes(operations, issues)) throw transactionUnsupportedError(issues);
+}
+
+export function assertTransactionSupported(project: UamProject, operations?: UamTransactionOperation[]): void {
+	const issues = validateTransactionSupport(project, operations);
+	if (issues.length > 0) throw transactionUnsupportedError(issues);
+}
+
+export function assertNormalizedTransactionSupportedAndProject(
+	baseline: UamProject,
+	operations: UamTransactionOperation[],
+): UamProject | undefined {
+	const { issues, projected } = runTransactionSupportChecks(baseline, operations, true);
+	if (issues.length > 0) throw transactionUnsupportedError(issues);
+	return projected;
 }

@@ -2,9 +2,9 @@
 
 Backend owns session/runtime errors. Core owns transaction errors/support issues and `ProjectDiagnosticCode` read/validation diagnostics. Functions orchestration and MCP transport do not change that ownership. Backend metadata and events preserve codes, severity, paths and operation locations; Core errors and validation report bodies remain unchanged.
 
-`BackendDiagnostic.code` is the canonical union of Backend errors, Core transaction errors/support issues and Core project-validation codes. All 102 unique codes have guides. `contracts:check` rejects missing, duplicate, unknown and incorrectly owned codes against those sources. Catalog `owners` lists every canonical origin of a shared code; response `owner` retains its actual origin, including transaction versus project-validation uses of `invalid_uam`.
+`BackendDiagnostic.code` is the canonical union of Backend errors, Core transaction errors/support issues and Core project-validation codes. All formal unique codes have guides. `contracts:check` rejects missing, duplicate, unknown and incorrectly owned codes against those sources. Catalog `owners` lists every canonical origin of a shared code; response `owner` retains its actual origin, including transaction versus project-validation uses of `invalid_uam`.
 
-Formal diagnostics add `owner`, `docsUri` and `remediation { kind, message, read? }`. Unknown host inputs outside the typed contract preserve their original error without promised guidance. Capability schema 9 declares `manifest.diagnostics.recoveryGuides: all-formal-codes` and `automaticRepair: false`. CLI process errors have a separate [CLI output contract](./contracts.md#cli-machine-output), not Backend diagnostic identities.
+Formal diagnostics add `owner`, `docsUri` and `remediation { kind, message, read? }`. Unknown host inputs outside the typed contract preserve their original error without promised guidance. The current capability schema declares `manifest.diagnostics.recoveryGuides: all-formal-codes` and `automaticRepair: false`. CLI process errors have a separate [CLI output contract](./contracts.md#cli-machine-output), not Backend diagnostic identities.
 
 `read` is only an executable read-only starting point: `getProjectOutline({ sessionId })`, mapped to `openfairygui_backend_get_project_outline` by MCP. See [contracts](./contracts.md). Query current properties and replan; never merely replace `expectedRevision` on the original transaction. Previews reserve no revision; saving has its own guard.
 
@@ -13,6 +13,8 @@ Formal diagnostics add `owner`, `docsUri` and `remediation { kind, message, read
 SDK: `getBackendDiagnosticCatalog()` / `getBackendDiagnosticGuide(code)`. MCP: read `openfairygui://docs/diagnostics` or a per-code URI below. Unknown codes fail explicitly. Guides never execute actions.
 
 `revise-operation` covers invalid payloads, conflicts, references and unsupported edits: read schemas and current entities before replanning; never delete data to bypass a failure. Report an already-satisfied no-op, preserve dirty state and inspect actual files after a write failure, and never delete a live lock. Complete guidance does not imply automatic repair.
+
+Transaction payload structure is checked field by field against the operation schema before any domain check. `path` names the exact field, such as `operations[0].node.position.x`, and the code belongs to the domain that owns the payload, such as `invalid_display_node_payload` or `invalid_component_payload`. An unknown `kind` on the payload itself stays `unsupported_display_node_kind` / `unsupported_resource_kind`, and an undeclared `setDisplayNodeProps` property stays `unsupported_display_node_field`. A batch with structural issues reports only those; preflight again after fixing them to get value and reference diagnostics.
 
 ## Complete Formal Diagnostic Catalog
 
@@ -195,13 +197,21 @@ URI: `openfairygui://docs/diagnostics/decode_capability_unavailable`
 
 Validation is incomplete, not passed. Inspect whether source bytes are unloaded or a decoder is unavailable. Ask the host to hydrate sources or provide the required decoder (Node image validation uses optional Sharp), then validate again. Do not install dependencies or change the project automatically.
 
+### session_limit_exceeded
+
+Owners: `backend` · Recovery: `host-action`
+
+URI: `openfairygui://docs/diagnostics/session_limit_exceeded`
+
+Close sessions you opened and no longer need with closeSession, then retry. Do not close sessions owned by another task or host; ask the host to raise maxSessions if more concurrent projects are required.
+
 ### session_id_conflict
 
 Owners: `backend` · Recovery: `host-action`
 
 URI: `openfairygui://docs/diagnostics/session_id_conflict`
 
-Use getSession to inspect the existing session. Reuse it only for the intended project, or choose a new session ID; do not close another owner\u0027s session to make room.
+Use getSession to inspect the existing session. Reuse it only for the intended project, or choose a new session ID; do not close another owner's session to make room.
 
 ### lock_conflict
 
@@ -210,14 +220,6 @@ Owners: `backend` · Recovery: `host-action`
 URI: `openfairygui://docs/diagnostics/lock_conflict`
 
 Another owner holds the project lock. Preserve unsaved work and ask that owner to close its session, then explicitly reopen. Never remove a live lock, force-close a peer, or bypass locking.
-
-### event_cursor_invalid
-
-Owners: `backend` · Recovery: `refresh-and-replan`
-
-URI: `openfairygui://docs/diagnostics/event_cursor_invalid`
-
-Read the error and getEvents cursor bounds. Request a fresh bounded event page without the invalid cursor and refresh the current outline before replanning; missing retained history is not evidence that nothing changed.
 
 ### corrupt_source
 
@@ -234,6 +236,14 @@ Owners: `core.transaction` · Recovery: `revise-operation`
 URI: `openfairygui://docs/diagnostics/unsupported_operation`
 
 Read the operation schema, capabilities and reported target kind/field. Stop unsupported work or replan using supported operations with equivalent intended semantics. Never silently drop fields or objects to make a transaction pass.
+
+### invalid_operation_payload
+
+Owners: `core.transaction` · Recovery: `revise-operation`
+
+URI: `openfairygui://docs/diagnostics/invalid_operation_payload`
+
+Inspect the diagnostic path and current operation schema or UAM issues. Correct values, required fields and indices against exact queried entities, then preflight. Do not invent defaults or coerce away invalid data.
 
 ### transaction_unsupported
 
@@ -418,6 +428,14 @@ Owners: `core.transaction` · Recovery: `revise-operation`
 URI: `openfairygui://docs/diagnostics/invalid_resource_payload`
 
 Inspect the diagnostic path and current operation schema or UAM issues. Correct values, required fields and indices against exact queried entities, then preflight. Do not invent defaults or coerce away invalid data.
+
+### projection_failed
+
+Owners: `core.transaction` · Recovery: `host-action`
+
+URI: `openfairygui://docs/diagnostics/projection_failed`
+
+Transaction projection failed. Inspect the project and operation batch; no successful support decision is available and no change has been applied.
 
 ### invalid_resource_bytes
 
@@ -793,7 +811,7 @@ Owners: `backend` · Recovery: `host-action`
 
 URI: `openfairygui://docs/diagnostics/uam_fidelity_unsupported`
 
-Read capability/error details. Ask the host to provide the required filesystem, decoder or complete UAM adapter. Preserve the session and unsaved work; do not substitute a lossy path or bypass checks.
+Inspect uamFidelityReport on the session snapshot or error.fidelityReport and meta.diagnostics for the failure reason and differing project paths. Preserve the session and unsaved work; do not substitute a lossy save path or bypass fidelity checks.
 
 ### save_partial_failure
 
@@ -835,3 +853,9 @@ URI: `openfairygui://docs/diagnostics/execution_failure`
 
 Inspect the execution/cache failure and current session/revision. Preserve sources and unsaved work and report the cause to the host. Replan after resolution; failed execution or cache work is not a completed edit.
 <!-- diagnostics:end -->
+
+<!-- product-facts:start -->
+Package: `0.10.0` · Backend contract: `4.0.0` · Capability schema: `18`
+
+Operations: 42 · Backend methods: 17 · CLI commands: 19 · Diagnostic codes: 104
+<!-- product-facts:end -->

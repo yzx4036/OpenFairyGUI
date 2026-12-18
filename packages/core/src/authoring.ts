@@ -93,18 +93,26 @@ export interface LookGearBindingOptions {
 	customEasePath?: string;
 }
 
-function resolveComponentChildId(component: Component, target: GObject | string | null | undefined, owner: string): string {
+function resolveComponentChildId(
+	component: Component,
+	target: GObject | string | null | undefined,
+	owner: string,
+): string {
 	if (!target) return '';
 	if (typeof target === 'string') {
 		const child = component.getChildById(target);
 		if (!child) {
-			throw new Error(`${owner}: target child "${target}" does not belong to component "${component.getName()}".`);
+			throw new Error(
+				`${owner}: target child "${target}" does not belong to component "${component.getName()}".`,
+			);
 		}
 		return target;
 	}
 	const targetId = target.getId();
 	if (!targetId || component.getChildById(targetId) !== target) {
-		throw new Error(`${owner}: target child "${target.getName()}" does not belong to component "${component.getName()}".`);
+		throw new Error(
+			`${owner}: target child "${target.getName()}" does not belong to component "${component.getName()}".`,
+		);
 	}
 	return targetId;
 }
@@ -113,7 +121,9 @@ function ensureUniquePageIds(pages: ControllerPageComposition[], component: Comp
 	const seen = new Set<string>();
 	for (const page of pages) {
 		if (!page.id) {
-			throw new Error(`composeController: page "${page.name}" in component "${component.getName()}" is missing an id.`);
+			throw new Error(
+				`composeController: page "${page.name}" in component "${component.getName()}" is missing an id.`,
+			);
 		}
 		if (seen.has(page.id)) {
 			throw new Error(`composeController: duplicate page id "${page.id}" in component "${component.getName()}".`);
@@ -124,7 +134,9 @@ function ensureUniquePageIds(pages: ControllerPageComposition[], component: Comp
 
 function ensureComponentOwnsController(component: Component, controller: Controller, owner: string): void {
 	if (!component.listControllers().includes(controller)) {
-		throw new Error(`${owner}: controller "${controller.getName()}" does not belong to component "${component.getName()}".`);
+		throw new Error(
+			`${owner}: controller "${controller.getName()}" does not belong to component "${component.getName()}".`,
+		);
 	}
 }
 
@@ -180,7 +192,9 @@ export function composeController(
 	options: ControllerCompositionOptions,
 ): Controller {
 	if (component.getController(options.name)) {
-		throw new Error(`composeController: component "${component.getName()}" already has a controller named "${options.name}".`);
+		throw new Error(
+			`composeController: component "${component.getName()}" already has a controller named "${options.name}".`,
+		);
 	}
 	if (options.pages.length === 0) {
 		throw new Error(`composeController: controller "${options.name}" must define at least one page.`);
@@ -188,41 +202,58 @@ export function composeController(
 
 	ensureUniquePageIds(options.pages, component);
 	const knownPageIds = new Set(options.pages.map((page) => page.id));
+	const selectedIndex = options.selectedIndex ?? 0;
+	const homePageType = options.homePageType ?? 'default';
+	const homePage = options.homePage ?? '';
 
-	const controller = doc.createController(options.name)
-		.setSelectedIndex(options.selectedIndex ?? 0)
-		.setAutoRadioGroupDepth(options.autoRadioGroupDepth ?? false)
-		.setAlias(options.alias ?? '')
-		.setExported(options.exported ?? false)
-		.setHomePageType(options.homePageType ?? 'default')
-		.setHomePage(options.homePage ?? '');
-
-	if (controller.getSelectedIndex() < 0 || controller.getSelectedIndex() >= options.pages.length) {
+	if (!Number.isInteger(selectedIndex) || selectedIndex < 0 || selectedIndex >= options.pages.length) {
 		throw new Error(
-			`composeController: selectedIndex ${controller.getSelectedIndex()} is out of range for controller "${options.name}".`,
+			`composeController: selectedIndex ${selectedIndex} is out of range for controller "${options.name}".`,
 		);
 	}
-	if (controller.getHomePageType() === 'specific' && !knownPageIds.has(controller.getHomePage())) {
+	if (homePageType === 'specific' && !knownPageIds.has(homePage)) {
 		throw new Error(
-			`composeController: controller "${options.name}" references unknown home page id "${controller.getHomePage()}".`,
+			`composeController: controller "${options.name}" references unknown home page id "${homePage}".`,
 		);
 	}
-	if (controller.getHomePageType() === 'variable' && !controller.getHomePage()) {
+	if (homePageType === 'variable' && !homePage) {
 		throw new Error(`composeController: controller "${options.name}" requires a custom property key.`);
 	}
 
+	const validatedActions = (options.actions ?? []).map((actionInput) => {
+		const fromPage = [...(actionInput.fromPage ?? [])];
+		const toPage = [...(actionInput.toPage ?? [])];
+		ensureKnownPageIds(
+			'composeController',
+			`controller "${options.name}"`,
+			fromPage,
+			knownPageIds,
+			'action fromPage',
+		);
+		ensureKnownPageIds('composeController', `controller "${options.name}"`, toPage, knownPageIds, 'action toPage');
+		const objectId = resolveComponentChildId(component, actionInput.object, 'composeController');
+		return { actionInput, fromPage, toPage, objectId };
+	});
+
+	const controller = doc
+		.createController(options.name)
+		.setSelectedIndex(selectedIndex)
+		.setAutoRadioGroupDepth(options.autoRadioGroupDepth ?? false)
+		.setAlias(options.alias ?? '')
+		.setExported(options.exported ?? false)
+		.setHomePageType(homePageType)
+		.setHomePage(homePage);
+
 	for (const pageInput of options.pages) {
 		controller.addPage(
-			doc.createControllerPage(pageInput.name).setId(pageInput.id).setRemark(pageInput.remark ?? ''),
+			doc
+				.createControllerPage(pageInput.name)
+				.setId(pageInput.id)
+				.setRemark(pageInput.remark ?? ''),
 		);
 	}
 
-	for (const actionInput of options.actions ?? []) {
-		const fromPage = [...(actionInput.fromPage ?? [])];
-		const toPage = [...(actionInput.toPage ?? [])];
-		ensureKnownPageIds('composeController', `controller "${options.name}"`, fromPage, knownPageIds, 'action fromPage');
-		ensureKnownPageIds('composeController', `controller "${options.name}"`, toPage, knownPageIds, 'action toPage');
-
+	for (const { actionInput, fromPage, toPage, objectId } of validatedActions) {
 		const action = doc.createControllerAction(actionInput.name ?? '');
 		action
 			.setActionType(actionInput.actionType)
@@ -232,7 +263,7 @@ export function composeController(
 			.setPlayTimes(actionInput.playTimes ?? 1)
 			.setDelay(actionInput.delay ?? 0)
 			.setStopOnExit(actionInput.stopOnExit ?? false)
-			.setObjectId(resolveComponentChildId(component, actionInput.object, 'composeController'))
+			.setObjectId(objectId)
 			.setControllerName(actionInput.controllerName ?? '')
 			.setTargetPage(actionInput.targetPage ?? '');
 		controller.addAction(action);
@@ -254,21 +285,28 @@ export function composeTransition(
 	options: TransitionCompositionOptions,
 ): Transition {
 	if (component.getTransition(options.name)) {
-		throw new Error(`composeTransition: component "${component.getName()}" already has a transition named "${options.name}".`);
+		throw new Error(
+			`composeTransition: component "${component.getName()}" already has a transition named "${options.name}".`,
+		);
 	}
 
-	const transition = doc.createTransition(options.name)
+	const validatedItems = (options.items ?? []).map((itemInput) => ({
+		itemInput,
+		targetId: resolveComponentChildId(component, itemInput.target, 'composeTransition'),
+	}));
+
+	const transition = doc
+		.createTransition(options.name)
 		.setAutoPlay(options.autoPlay ?? false)
 		.setAutoPlayTimes(options.autoPlayTimes ?? 1)
 		.setAutoPlayDelay(options.autoPlayDelay ?? 0)
 		.setOptions(options.options ?? 0)
 		.setFps(options.fps ?? 24);
 
-	for (const itemInput of options.items ?? []) {
+	for (const { itemInput, targetId } of validatedItems) {
 		const item: TransitionItem = doc.createTransitionItem(itemInput.name ?? '');
-		item
-			.setTime(itemInput.time)
-			.setTargetId(resolveComponentChildId(component, itemInput.target, 'composeTransition'))
+		item.setTime(itemInput.time)
+			.setTargetId(targetId)
 			.setActionType(itemInput.actionType)
 			.setTween(itemInput.tween ?? false)
 			.setDuration(itemInput.duration ?? 0)
@@ -302,7 +340,9 @@ export function bindLookGear(
 	options: LookGearBindingOptions,
 ): Gear {
 	if (target.getId() === '' || component.getChildById(target.getId()) !== target) {
-		throw new Error(`bindLookGear: target "${target.getName()}" does not belong to component "${component.getName()}".`);
+		throw new Error(
+			`bindLookGear: target "${target.getName()}" does not belong to component "${component.getName()}".`,
+		);
 	}
 
 	ensureComponentOwnsController(component, options.controller, 'bindLookGear');
@@ -310,9 +350,16 @@ export function bindLookGear(
 
 	const knownPageIds = new Set(options.controller.listPages().map((page) => page.getId()));
 	const statePageIds = options.states.map((state) => state.pageId);
-	ensureKnownPageIds('bindLookGear', `controller "${options.controller.getName()}"`, statePageIds, knownPageIds, 'state pageId');
+	ensureKnownPageIds(
+		'bindLookGear',
+		`controller "${options.controller.getName()}"`,
+		statePageIds,
+		knownPageIds,
+		'state pageId',
+	);
 
-	const gear = doc.createGear(options.name ?? '')
+	const gear = doc
+		.createGear(options.name ?? '')
 		.setGearType(GearType.Look)
 		.setController(options.controller)
 		.setPages(statePageIds.join(','))

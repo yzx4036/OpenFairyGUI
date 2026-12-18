@@ -20,6 +20,7 @@ import type {
 	UamPackageSettings,
 	UamPlainTextProperties,
 	UamProject,
+	UamRelation,
 	UamTextProperties,
 	UamTreeProperties,
 	UamValidationIssue,
@@ -69,6 +70,7 @@ export interface UamGearSelector extends UamDisplayNodeSelector {
 }
 
 export interface UamDisplayNodePropsUpdate {
+	name?: string;
 	position?: UamDisplayNode['position'];
 	size?: UamDisplayNode['size'];
 	locked?: boolean;
@@ -90,6 +92,7 @@ export interface UamDisplayNodePropsUpdate {
 	filterData?: string;
 	customData?: string;
 	group?: string;
+	relations?: UamRelation[];
 	text?: string;
 	font?: string;
 	fontSize?: number;
@@ -293,6 +296,12 @@ export interface DetachDisplayNodeOperation extends UamTransactionOperationBase 
 	selector: UamDisplayNodeSelector;
 }
 
+export interface MoveDisplayNodeOperation extends UamTransactionOperationBase {
+	kind: 'moveDisplayNode';
+	selector: UamDisplayNodeSelector;
+	toIndex: number;
+}
+
 export interface AddControllerOperation extends UamTransactionOperationBase {
 	kind: 'addController';
 	selector: UamControllerSelector;
@@ -391,6 +400,7 @@ export type UamTransactionOperation =
 	| SetDisplayNodePropsOperation
 	| AttachDisplayNodeOperation
 	| DetachDisplayNodeOperation
+	| MoveDisplayNodeOperation
 	| AddControllerOperation
 	| UpdateControllerOperation
 	| RemoveControllerOperation
@@ -406,6 +416,7 @@ export type UamTransactionOperation =
 
 export type UamTransactionSupportIssueCode =
 	| 'unsupported_operation'
+	| 'invalid_operation_payload'
 	| 'invalid_project_settings'
 	| 'project_settings_unchanged'
 	| 'invalid_package_settings'
@@ -441,6 +452,7 @@ export type UamTransactionSupportIssueCode =
 	| 'invalid_gear_payload'
 	| 'duplicate_gear_state_page'
 	| 'invalid_resource_payload'
+	| 'projection_failed'
 	| 'invalid_resource_bytes'
 	| 'invalid_movie_clip_jta'
 	| 'invalid_resource_selector'
@@ -475,6 +487,8 @@ export interface UamTransactionSupportIssue {
 	code: UamTransactionSupportIssueCode;
 	path: string;
 	message: string;
+	operationIndex?: number;
+	operationId?: string;
 	operationKind?: UamTransactionOperation['kind'];
 	nodeKind?: UamDisplayNode['kind'];
 	resourceKind?: UamProject['packages'][number]['resources'][number]['kind'];

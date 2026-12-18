@@ -4,10 +4,161 @@
 
 ## Unreleased
 
-Release comparisons:
+## v0.10.x
 
-- Stable line (`main`): [v0.6.3...main](https://github.com/OpenFairyGUI/OpenFairyGUI/compare/v0.6.3...main)
-- Development line (`next`): [v0.6.3...next](https://github.com/OpenFairyGUI/OpenFairyGUI/compare/v0.6.3...next)
+### v0.10.0 ([Release](https://github.com/OpenFairyGUI/OpenFairyGUI/releases/tag/v0.10.0))
+
+Stage B contract-slimming and architectural-simplification release (`BACKEND_CONTRACT_VERSION = 4.0.0`, Capability Schema `18`): converges all packages on pure ESM (Node 22+), replaces the file lock without spawning OS process probes, retires idle `CacheService`/`EventService`, omits redundant `capabilities` from session snapshots, standardizes wire binary inputs and outputs on `base64`, and cuts `tools/list` payload size by ~70% while keeping full server-side schema enforcement.
+
+Breaking changes:
+
+- workspace, build: Drop dual `.cjs` / `.d.cts` builds and `require` export conditions across all packages, converging on pure-ESM distribution built for Node 22+ native ESM and single-graph `require(esm)` (retaining the `ofgui` and `ofgui-mcp` launchers).
+- backend: Replace the on-disk Lamport bakery lock with an `O_CREAT | O_EXCL` exclusive lock file, eliminating `.coordination/` directories and Windows cold-start `powershell.exe` / `ps` OS probes (using `kill(pid, 0)` liveness checks and `processStartTime` matching for same-PID reuse).
+- backend, mcp: Retire `CacheService` and `EventService` (removing `getEvents`, `getCacheSnapshot`, `refreshCache`, `event_cursor_invalid`, `openfairygui://backend/cache/{sessionId}`, and `runtime.events` / `runtime.cache`), bumping `BACKEND_CONTRACT_VERSION` to `4.0.0` and Capability Schema to `18` (17 Backend methods / 18 MCP tools / 103 diagnostic codes).
+- backend, mcp: Stop returning or deep-cloning full `capabilities` on `BackendSessionSnapshot` and `toSessionSnapshot` (call `getCapabilities` instead).
+- backend, mcp: Retire JSON integer-array byte inputs in favor of strict `base64` across both wire inputs and outputs (8 MiB aggregate decoded budget, rejecting integer arrays and unaligned base64), using linear `length % 4 === 0` + `^[A-Za-z0-9+/]*={0,2}$` validation to avoid V8 regex stack overflows on large payloads; emit compact per-tool `tools/list` output envelopes preserving declared error codes and host `policy.failureSchema` (`tools/list` `1,031,108 B → 306,741 B`, `outputSchema` `750,291 B → 14,179 B`) while keeping full server-side runtime output validation.
+
+Other:
+
+- Docs, contracts, and roadmap: Complete bilingual alignment across `docs/en/architecture-overview.md`, `contracts.md` footers, and `project-validation.md` lock probe notes alongside `packages/{backend,mcp}/README.md`, `docs/guide/task-recipes.md`, `packages/mcp/AGENTS.md`, and `ROADMAP.md` / `ROADMAP_EN.md` (carrying deferred evaluation/feasibility items to `v0.11.0`), and regenerate `CONTRACT_SNAPSHOT` (`489,709 B → 364,219 B`, `952 → 674` `$defs`) and bundled docs.
+
+### v0.10.0-rc.1 ([Release](https://github.com/OpenFairyGUI/OpenFairyGUI/releases/tag/v0.10.0-rc.1))
+
+Stage B contract-slimming and architectural-simplification release candidate (`BACKEND_CONTRACT_VERSION = 4.0.0`, Capability Schema `18`, npm `next` dist-tag): published ahead of merging `main` so external hosts can validate pure-ESM convergence, lightweight locking, subsystem retirement, `base64` binary wire inputs, and compact `tools/list` output envelopes.
+
+Breaking changes:
+
+- workspace, build: Drop dual `.cjs` / `.d.cts` builds and `require` export conditions across all packages, converging on pure-ESM distribution built for Node 22+ native ESM and single-graph `require(esm)` (retaining the `ofgui` and `ofgui-mcp` launchers).
+- backend: Replace the on-disk Lamport bakery lock with an `O_CREAT | O_EXCL` exclusive lock file, eliminating permanent `.coordination/` directories and Windows cold-start `powershell.exe` / `ps` spawns.
+- backend, mcp: Retire `CacheService` and `EventService` (removing `getEvents`, `getCacheSnapshot`, `refreshCache`, `event_cursor_invalid`, `openfairygui://backend/cache/{sessionId}`, and `runtime.events` / `runtime.cache`), bumping `BACKEND_CONTRACT_VERSION` to `4.0.0` and Capability Schema to `18` (17 Backend methods / 18 MCP tools / 103 diagnostic codes).
+- backend, mcp: Stop returning or deep-cloning full `capabilities` on `BackendSessionSnapshot` and `toSessionSnapshot` (call `getCapabilities` instead).
+- backend, mcp: Retire JSON integer-array byte inputs in favor of strict `base64` across both wire inputs and outputs (8 MiB aggregate decoded budget, rejecting integer arrays and unaligned base64), using linear `length % 4 === 0` + `^[A-Za-z0-9+/]*={0,2}$` validation to avoid V8 regex stack overflows on 5–8 MiB payloads; emit compact per-tool `tools/list` output envelopes preserving declared error codes and host `policy.failureSchema` (`tools/list` `1,031,108 B → 306,741 B`, `outputSchema` `750,291 B → 14,179 B`) while keeping full server-side runtime output validation.
+
+Other:
+
+- Docs, contracts, and roadmap: Synchronize bilingual `contracts.md`, `docs/architecture-overview.md`, `packages/{backend,mcp}/README.md`, `docs/guide/task-recipes.md`, `packages/mcp/AGENTS.md`, and `ROADMAP.md` / `ROADMAP_EN.md`, and regenerate `CONTRACT_SNAPSHOT` (`489,709 B → 364,219 B`, `952 → 674` `$defs`) and bundled docs.
+
+## v0.9.x
+
+### v0.9.0 ([Release](https://github.com/OpenFairyGUI/OpenFairyGUI/releases/tag/v0.9.0))
+
+Non-breaking performance optimizations, UAM transaction engine unification, and Agent/CLI read-write enhancements: without breaking public APIs or bumping `BACKEND_CONTRACT_VERSION` (`3.0.0`), eliminate redundant transaction byte cloning and unify all operations into `transaction-uam-apply`, consolidate `ui://` reference walkers, externalize Core bundle dependencies, and optimize MCP/CLI/docs paths; add display-node `name`/`relations` edits and `moveDisplayNode` (42 operations), cross-component `searchDisplayNodes` and batch `queryEntities` (20 methods, capability schema 17), CLI `prune`/`rename`/`codegen`, and `ofgui tx apply` stdin (`--ops -`) with default revision 0.
+
+Features:
+
+- core: Add `name` and `relations` (validated `0..24`) support to `setDisplayNodeProps` and introduce `moveDisplayNode` for component z-order updates, expanding formal UAM operations to 42 without breaking changes.
+- backend, mcp: Add cross-component / package-scoped `searchDisplayNodes` and batched `queryEntities` (1..50 targets with inline per-target `not_found`/`ambiguous` results), exposed via `openfairygui_backend_search_display_nodes` and `openfairygui_backend_query_entities` (20 Backend methods / 21 MCP tools total); bump capability schema version to 17 (`BACKEND_CONTRACT_VERSION` stays `3.0.0`, non-breaking).
+- cli: Add `ofgui prune` (`--dry-run`, `--json`), `ofgui rename` (`--package`, `--resource`, `--to`, `--no-update-references`, `--dry-run`, `--json`), and `ofgui codegen` (`--output`, `--project-type`, `--json`), bringing CLI commands to 19; enhance `ofgui tx apply` to accept `--ops -` from stdin and default `--expected-revision` to `0`.
+
+Other:
+
+- core, backend: Add internal `normalizeUamProjectInternal(..., { cloneBytes: false })` (still detaching `SharedArrayBuffer`) and reuse normalized baseline/projected state across preflight, apply, and `authoring-service` to eliminate 7–8 redundant full-project byte clones per transaction; migrate the remaining 14 resource/controller/transition/gear operations into `transaction-uam-apply` and delete `transaction-document-apply.ts`.
+- core, functions: Add and export `ParsedUiUrl`, `parseUiUrl`, and `extractUiUrls` in `@openfairygui/core`, extract shared `packages/core/src/uam/ui-references.ts` to deduplicate validation/preflight walkers, and extend `packages/functions/src/publish/resource-references.ts` for shared reuse by `prune`.
+- core, backend, cli, mcp: Externalize `jpeg-js`/`pako` from `@openfairygui/core` main entries (keeping bundling only in the worker) with an isolated `interop` chunk to prevent CJS cycles; cache draft-07 wire schemas per `ZodObject` in MCP while skipping redundant input validation and non-byte deep clones/serialization; lazily cache Backend doc search corpus, expose lightweight `getInstalledContractToolBytePaths` for CLI, and deduplicate CLI command registration.
+- Development, docs, and roadmap: Extend `.github/workflows/release.yml` npm dist-tag verification from 2 to 6 minutes with `--prefer-online`; regenerate bilingual contracts, `getting-started`, and README product facts; record `v0.10.0` breaking contract-slimming and architectural simplification plans in `ROADMAP.md` and `ROADMAP_EN.md` (`BACKEND_CONTRACT_VERSION 4.0.0`, pure ESM, lightweight file lock).
+
+## v0.8.x
+
+### v0.8.1 ([Release](https://github.com/OpenFairyGUI/OpenFairyGUI/releases/tag/v0.8.1))
+
+Security hardening and repository-wide quality fixes: close SVG entity/CSS bypasses, component path traversal, and `.fairy` symlink sandbox escapes; fix Core XML/binary I/O and component instance extension round-trips; overhaul `prune`/`rename`, atlas packing, codegen, and restore edge cases; fix Backend locking and session disposal, CLI argument validation, and direct execution of `packages/mcp/dist/stdio.mjs`.
+
+Bug Fixes:
+
+- core: Harden SVG validation by decoding XML character references, predefined entities, and CSS backslash escapes while rejecting custom entities and invalid code points; validate `<component>` package-relative paths to block path traversal with `unsafe_path` diagnostics; fix `GComboBox`/`GProgressBar`/`GSlider` instance extension XML round-trip loss, `Property.equals`/`copy` null and nested array handling, `WriteBuffer(0)`/`ByteBuffer`/`BinaryReader` bounds, `Gear.customEasePath` and `RelationType.Size` XML round-trips, multiline/tab XML attribute escaping, and `WebIO` OPFS path normalization.
+- functions: Enforce Sharp `limitInputPixels` bounds and SVG XXE/SSRF validation in Node publishing (while preserving standard W3C SVG 1.1 icons), verify plugin entrypoints via `realpath`, and add `PublishNodeOptions.allowProjectPlugins`; harden code generation with single-pass template rendering, full string escaping, and `packageName`/`classNamePrefix`/output filename validation; rewrite `prune` (package-scoped full reference graph and fixed-point empty-component cleanup) and `rename` (collision checks, extension preservation, and named `ui://` reference updates); fix `MaxRectsPackerCompat` single-page, edge-padding, and `0x0` trim handling, BMFont parsing, web validation error classification, and restore glyph preservation and skeleton atlas lookup.
+- backend: Re-verify `allowedProjectRoots` against both canonical project root and `.fairy` paths after `resolveCanonicalProjectRoot` to close symlink sandbox escapes, and reject dangling symlinks (`ELOOP`); fix `/`, `.`, UNC, and `\\?\` path normalization and containment; complete `materializeUamProject` before emitting `save.started` and preserve `dirty` state when materializing to an external `FileSystem`; cache Windows process-identity probes and recover stale corrupt locks, export standalone `disposeBackendRuntime(runtime)` to release active session locks, and fix event cursor boundaries and redundant deep clones in diagnostic/doc queries.
+- cli: Reject empty/whitespace path and query arguments and invalid `--project-type`/`--packages` values with exit code `2` (`invalid_arguments`); add `--no-compressed` and `--json` stdout isolation to `publish`; release session locks on `SIGINT`/`SIGTERM` in `tx` and `backend-capabilities` with file-size and error-code hardening; scope JSON-mode stdout interception and fix package version fallback lookup.
+- mcp: Split `tsdown` entries so direct execution of `packages/mcp/dist/stdio.mjs` runs normally over stdio; dispose owned sessions and locks on `server.close()` and stdio termination signals; enforce strict input schemas, sanitized host errors, and `contractDigest` metadata on `openfairygui_docs_read`/`openfairygui_host_publish`; safely decode resource URI template variables (`InvalidParams` on malformed percent-encoding) with a 16 MiB transport budget; complete non-destructive/idempotent tool annotations.
+
+Other:
+
+- Documentation and contracts: Synchronize bundled `workflow.md`, bilingual `contracts.md`, `cli`/`mcp` READMEs, VitePress English sidebar `Project Validation`, and 11-task evaluation docs (adding `compound-edit`); fix `scripts/contracts/` transport schema cloning and base64 read-emitter options, and regenerate contract/doc snapshots.
+- Development and CI: Fix Windows direct execution of `scripts/repo-doctor.mjs` `pnpm` detection, include `contracts:check` and all repo test suites in `check:fast`, refine `docs/published-project-restore-limitations.md` mapping in `agent/impact-map.json`, and harden `clean.mjs`, `check-guidance.mjs`, `prepare-release.mjs`, and `release.yml` (dist-tag retries and `SHA256SUMS` release upload).
+- Build, dependencies, and tests: Remove dead `packages/cli/bin/cli.js` and unused `jiti` dependency from `@openfairygui/cli`, build `@openfairygui/core` `image-validation-worker` as ESM-only, exclude `packages/core/src/uam/generated/**` from c8 coverage, re-enable `noFallthroughSwitchClause` in `biome.json` with zero lint warnings, and add 19 regression tests across all five packages.
+
+### v0.8.0 ([Release](https://github.com/OpenFairyGUI/OpenFairyGUI/releases/tag/v0.8.0))
+
+Fidelity diagnostics and protocol alignment: bounded UAM fidelity failure reports and corpus measurement (`full` share 4/4 / 100.0% across pinned public fixtures), budgeted in-component `queryDisplayNodes` filtering (capability schema 16, non-breaking), `ImageResource.disableTrim`, project XML / V1–V7 binary / publish & restore protocol alignment, and single-trunk release tooling.
+
+Bug Fixes:
+
+- core: Emit canonical `<loader3D>` display-list tags when writing project XML for FairyGUI Desktop compatibility, normalize tag casing across reader paths so both `<loader3D>` and legacy `<loader3d>` remain readable, and synchronize the bilingual XML protocol documentation.
+- core: Formally model, validate, normalize, and round-trip `MovieClipResource` `atlas` texture-set mode (`textureSetMode`) and component-derived node `fileName` hints (`button`, `label`, `comboBox`, `progressBar`, `slider`, `scrollBar`) through UAM, preventing valid projects with those attributes from being falsely marked `uamFidelity: 'unsupported'`.
+- core: Align project XML reading and writing with FairyGUI Desktop Editor protocols (canonical `"true"`/`"false"` booleans, `fillAmount` percentage normalization, graph shape names and single-value margin shorthands, root `<component>` `<relation>` and `customExtention`, and `<loader>`/`<loader3D>` `group` membership) and synchronize bilingual XML docs and generated contracts.
+- core: Align binary package encoding and decoding with the FairyGUI V1–V7 runtime wire protocol across package items, component children, behaviors, gears, transitions, and ComboBox properties, synchronizing bilingual binary-format docs and generated contracts.
+- core, functions, cli: Align publish, atlas, branch, and restore protocols (target-specific atlas rotation direction, folder `folder@atlas` inheritance, `duplicatePadding` border extrusion, fixed-page `multiPage`/branch sharing, standalone `atlas_<itemId>` naming, merged-branch aliases, skeleton dependency override exports and path templates, plus restore handling for rotated atlases, `!a.png` alpha recombination, and `fileExtension` inference) and synchronize bilingual publish/restore documentation.
+
+Features:
+
+- backend, workspace: Expose bounded `uamFidelityReport` diagnostics on session snapshots and `readSessionState`, and attach `error.fidelityReport` plus `meta.diagnostics` on `uam_fidelity_unsupported` save/materialization failures (reporting failure reason, paths, line numbers, and bounded excerpts); add `pnpm fidelity:measure` to measure corpus `full` fidelity ratios (4/4 / 100.0% across pinned public fixtures) and output a frequency-ranked difference inventory.
+- backend, mcp: Add the budgeted in-component display-node filter query `queryDisplayNodes` (MCP tool `openfairygui_backend_query_display_nodes`) supporting modeled filters (`kind`, `name`/`nameContains`, `text`/`textContains`, `title`/`titleContains`, `group`, `resourceId`, `url`, `visible`, `locked`, `touchable`, `hasGears`, `hasRelations`), candidate limits (default 50, max 200), and 256 KiB response budgets while keeping exact `displayNodeId` commit requirements; expose it in the evaluation editing host to reduce tool calls on `edit-display-node`-style tasks. Capability schema version is now 16 (`BACKEND_CONTRACT_VERSION` remains `3.0.0`, non-breaking).
+- core, functions: Add formal `ImageResource.disableTrim` modeling across project XML, UAM, and atlas packing (skipping transparent trimming to preserve original dimensions even when `trimImage=true`), synchronizing bilingual docs and generated contracts.
+
+Other:
+
+- core, functions: Clean up remaining internal transient `extras` markers and obsolete helpers across `core` and `functions` (removing `_fontSpriteAlias`, `_fileName` fallbacks, `_restoreAsLooseImage`, and unused internal `extras` plumbing) in favor of formal properties and module-internal `WeakSet` tracking, and expand corpus fidelity and MCP diagnostics regression tests.
+- Development and CI: Ubuntu / Node 22 runs the full check once under the coverage gate instead of repeating the tests; `check:ci` also runs the contract drift check through `docs:check`. Build options live only in each package's tsdown config, removing the deprecated `external` flag and watch-mode drift. Remove duplicate root scripts, the unused MCP package-level test setup and redundant `tsx` declarations; the AVA inactivity timeout is 60s.
+- Development and CI: Migrate repository workflows, guidance and check defaults from dual `main`/`next` branches to single-trunk `main`.
+- Development and CI: Support `--artifacts` in `check:ci` so `release.yml` verifies packed tarballs in one pass, share the `publish` job dist-tag comparator with post-publish npm dist-tag verification, add `pnpm release:bump`, and document the bilingual release runbook.
+
+## v0.7.x
+
+### v0.7.1 ([Release](https://github.com/OpenFairyGUI/OpenFairyGUI/releases/tag/v0.7.1))
+
+Bug Fixes:
+
+- workspace, functions, cli: Raise optional `sharp` support in Functions and CLI from `>=0.33.0 <0.35.0` to `^0.35.5` and update the root development dependency to `^0.35.5`, eliminating the high-severity advisories affecting `sharp <=0.35.5-rc.1`. Fixes [#170](https://github.com/OpenFairyGUI/OpenFairyGUI/issues/170).
+
+Other:
+
+- Development and CI: Update the release workflow to advance the `next` dist-tag on npm and GitHub Packages when publishing a stable release newer than the existing `next` tag.
+
+### v0.7.0 ([Release](https://github.com/OpenFairyGUI/OpenFairyGUI/releases/tag/v0.7.0))
+
+Agent tooling: MCP default guidance/docs tool, base64 structured binary output (transport breaking change), opt-in host publish; CLI one-shot transactions; bilingual governance and Claude evaluation runner.
+
+Bug Fixes:
+
+- core, mcp: Model editor settings fields so queried settings can be resubmitted through MCP; reject malformed operations and selectors during transaction preflight without stringifying caller values in diagnostics.
+- core: Validate transaction snapshot payloads field by field against generated canonical contracts, rejecting malformed structures before applying operations.
+- tests: Reduce MCP settings round-trip fixtures and reuse compiled validators; wait for actual idle file-session lock release to stabilize Windows regression checks.
+
+- core: Write ComboBox component-instance `selectionController` bindings to binary packages as the owning component's controller index instead of always `-1`, so decoded bindings survive rewrites and UAM round trips.
+
+- backend: Allow bounded Windows process-identity probe cold starts. When the probe is unavailable, acquire the lock with an unverified identity instead of refusing to open; a live PID keeps such a lock.
+
+- core: Preserve complete Label binary input settings through UAM and re-encoding, including null versus empty strings. Reject unsupported XML conversion before writing. Label UAM uses inputSettings instead of the prompt-only field. Synchronize the frozen dependency lockfile.
+
+- mcp: Include bounded error messages and nested diagnostic codes in failed tool text so clients that omit structured errors can report the actual blocker.
+
+- Development and CI: Enforce formatting, test Node 22/24 on Ubuntu/Windows for main/next, build before testing without rebuilding shared outputs inside tests, and gate coverage. Separate release verification from write permissions, validate bilingual notes and publish exact tarballs, deploy docs only after the matching CI succeeds, and pin Actions to SHAs.
+
+- core: Share Button/Label extension instance I/O, retaining Button controller/page/selection and Label prompt. Components always re-encode against the destination string table; resource filenames and ordering use formal properties and source paths remain in reader context.
+- core: Tighten property accessor and XML protocol types, re-export all UAM APIs at the root, provide structured protocol I/O errors and `projection_failed` with operation location, and preserve filesystem access failures in existence checks.
+- cli, functions: Reject unknown publish package names, add `--no-plugins`, share Backend project resolution, and limit Node image validation, restore decoding and canvases to 16,777,216 pixels.
+
+- core: Decode every Group in a published component child list as an advanced Group, so binary read→write→read no longer drops layout Groups.
+- cli: Depend on core and functions at runtime instead of bundling private copies next to the backend's copies.
+- workspace, functions, cli: Keep root sharp development-only and bound optional Functions/CLI sharp support to `>=0.33.0 <0.35.0`. Exclude duplicate TypeScript sources from published packages and import the CLI entry in the current process.
+- mcp: Compile and cache tool contracts on demand instead of converting all schemas during startup and initialization; generate and cache precise discovery JSON schemas on demand while preserving Host policies and SDK dynamic tool management.
+- backend: Share runtime and class identity between the root and `/node` entries within both ESM and CJS; isolate CJS interop helpers so the root never loads the Node bridge indirectly.
+- backend: Canonicalize Node case aliases using file identity and compare exact names; browser storage declares case sensitivity, defaulting to case-sensitive OPFS semantics.
+- backend, mcp: An empty `allowedProjectRoots` list allows no projects, and stdio refuses to start when `OPENFAIRYGUI_ALLOWED_PROJECT_ROOTS` is set but lists no roots.
+- backend: `project_open_failed` carries a `reason` for missing, ambiguous, non-project, symlinked, inaccessible and unreadable projects.
+- backend: Publish complete Node lock metadata atomically; use OS process creation identities to detect PID reuse and serialize concurrent recovery, acquisition and release with process tickets.
+- backend: Stage only project-owned files, settings and assets, leaving unrelated trees and the root directory in place. Roll back managed entries on failure; successful commits with retained backups report `save_backup_retained`.
+- mcp: Bound `validate_session`, `get_project_outline` and `get_events` responses to 16 MiB, and log unhandled tool failures with their requestId to stderr.
+
+Features:
+
+- backend: Limit open sessions with `maxSessions` (default 32) and reclaim clean idle sessions with `idleSessionTimeoutMs` (default 30 minutes; zero disables). Dirty or busy sessions remain open. Capability schema version is 15.
+
+Breaking changes:
+
+- core: Import `BinaryReader` / `BinaryWriter` from `/project-io`; `ReaderContext` is private. Remove original component slice reuse and extras fallbacks for protocol fields.
+
+- backend: `BackendFileSystem.runProjectWriteTransaction` resolves to a `ProjectWriteTransactionResult`; hosts return `{}`, or `retainedBackupPaths` for previous project copies they could not remove.
 
 ## v0.6.x
 

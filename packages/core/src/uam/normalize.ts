@@ -150,7 +150,7 @@ function normalizeComponentInstanceProperties(
 				icon: properties.icon ?? '',
 				titleColor: properties.titleColor ?? '',
 				titleFontSize: properties.titleFontSize ?? 0,
-				promptText: properties.promptText ?? '',
+				inputSettings: properties.inputSettings ? { ...properties.inputSettings } : null,
 				sound: properties.sound ?? '',
 				soundVolumeScale: properties.soundVolumeScale ?? 1,
 			};
@@ -579,9 +579,7 @@ export function createDefaultUamPlainTextProperties(): UamPlainTextProperties {
 function normalizeTextProperties(properties: UamTextProperties): UamTextProperties {
 	const normalizeColor = (color: string) => {
 		const normalized = color.toLowerCase();
-		return normalized.startsWith('#ff') && normalized.length === 9
-			? `#${normalized.slice(3)}`
-			: normalized;
+		return normalized.startsWith('#ff') && normalized.length === 9 ? `#${normalized.slice(3)}` : normalized;
 	};
 	return {
 		text: properties.text,
@@ -662,12 +660,13 @@ function normalizeDisplayNode(node: UamDisplayNode): UamDisplayNode {
 				...base,
 				group: node.group ?? '',
 				resource: normalizeResourceRef(node.resource),
+				...(node.fileName ? { fileName: node.fileName } : {}),
 				color: node.color ?? '#FFFFFF',
 				flip: node.flip ?? 0,
 				fillMethod: node.fillMethod ?? 0,
 				fillOrigin: node.fillOrigin ?? 0,
 				fillClockwise: node.fillClockwise ?? true,
-				fillAmount: node.fillAmount ?? 100,
+				fillAmount: node.fillAmount ?? 1,
 			} satisfies UamImageNode;
 		case 'text':
 			return {
@@ -775,7 +774,7 @@ function normalizeDisplayNode(node: UamDisplayNode): UamDisplayNode {
 				lineSize: graph.lineSize ?? 1,
 				lineColor: graph.lineColor ?? '#000000',
 				fillColor: graph.fillColor ?? '#FFFFFF',
-				cornerRadius: graph.cornerRadius ? [...graph.cornerRadius] as [number, number, number, number] : null,
+				cornerRadius: graph.cornerRadius ? ([...graph.cornerRadius] as [number, number, number, number]) : null,
 				points: graph.points ? [...graph.points] : null,
 				sides: graph.sides ?? 0,
 				startAngle: graph.startAngle ?? 0,
@@ -802,6 +801,7 @@ function normalizeDisplayNode(node: UamDisplayNode): UamDisplayNode {
 			return {
 				kind: 'loader',
 				...base,
+				group: loader.group ?? '',
 				pivot: normalizePoint(loader.pivot),
 				url: loader.url ?? '',
 				fill: loader.fill ?? 0,
@@ -817,7 +817,7 @@ function normalizeDisplayNode(node: UamDisplayNode): UamDisplayNode {
 				fillMethod: loader.fillMethod ?? 0,
 				fillOrigin: loader.fillOrigin ?? 0,
 				fillClockwise: loader.fillClockwise ?? true,
-				fillAmount: loader.fillAmount ?? 100,
+				fillAmount: loader.fillAmount ?? 1,
 				clearOnPublish: loader.clearOnPublish ?? false,
 			} satisfies UamLoaderNode;
 		}
@@ -826,6 +826,7 @@ function normalizeDisplayNode(node: UamDisplayNode): UamDisplayNode {
 			return {
 				kind: 'loader3D',
 				...base,
+				group: loader.group ?? '',
 				url: loader.url ?? '',
 				fill: loader.fill ?? 0,
 				shrinkOnly: loader.shrinkOnly ?? false,
@@ -836,7 +837,7 @@ function normalizeDisplayNode(node: UamDisplayNode): UamDisplayNode {
 				skinName: loader.skinName ?? '',
 				playing: loader.playing ?? true,
 				frame: loader.frame ?? 0,
-				loop: loader.loop ?? true,
+				loop: loader.loop ?? false,
 				color: loader.color ?? '#FFFFFF',
 				clearOnPublish: loader.clearOnPublish ?? false,
 			} satisfies UamLoader3DNode;
@@ -859,15 +860,19 @@ function normalizeDisplayNode(node: UamDisplayNode): UamDisplayNode {
 			return {
 				kind: 'button',
 				...base,
+				controller: button.controller ?? '',
+				page: button.page ?? '',
+				checked: button.checked ?? false,
 				group: button.group ?? '',
 				src: button.src ?? '',
 				packageId: button.packageId ?? '',
 				...(button.pageController ? { pageController: button.pageController } : {}),
+				...(button.fileName ? { fileName: button.fileName } : {}),
 				title: button.title ?? '',
 				icon: button.icon ?? '',
 				selectedTitle: button.selectedTitle ?? '',
 				selectedIcon: button.selectedIcon ?? '',
-				titleColor: button.titleColor ?? '#000000',
+				titleColor: button.titleColor ?? '',
 				titleFontSize: button.titleFontSize ?? 0,
 				sound: button.sound ?? '',
 				soundVolumeScale: button.soundVolumeScale ?? 1,
@@ -881,13 +886,15 @@ function normalizeDisplayNode(node: UamDisplayNode): UamDisplayNode {
 			return {
 				kind: 'label',
 				...base,
+				inputSettings: label.inputSettings ? { ...label.inputSettings } : null,
 				group: label.group ?? '',
 				src: label.src ?? '',
 				packageId: label.packageId ?? '',
 				...(label.pageController ? { pageController: label.pageController } : {}),
+				...(label.fileName ? { fileName: label.fileName } : {}),
 				title: label.title ?? '',
 				icon: label.icon ?? '',
-				titleColor: label.titleColor ?? '#000000',
+				titleColor: label.titleColor ?? '',
 				titleFontSize: label.titleFontSize ?? 0,
 				sound: label.sound ?? '',
 				soundVolumeScale: label.soundVolumeScale ?? 1,
@@ -902,9 +909,10 @@ function normalizeDisplayNode(node: UamDisplayNode): UamDisplayNode {
 				src: comboBox.src ?? '',
 				packageId: comboBox.packageId ?? '',
 				...(comboBox.pageController ? { pageController: comboBox.pageController } : {}),
+				...(comboBox.fileName ? { fileName: comboBox.fileName } : {}),
 				title: comboBox.title ?? '',
 				icon: comboBox.icon ?? '',
-				titleColor: comboBox.titleColor ?? '#000000',
+				titleColor: comboBox.titleColor ?? '',
 				titleFontSize: comboBox.titleFontSize ?? 0,
 				items: [...(comboBox.items ?? [])],
 				icons: [...(comboBox.icons ?? [])],
@@ -912,6 +920,7 @@ function normalizeDisplayNode(node: UamDisplayNode): UamDisplayNode {
 				selectedIndex: comboBox.selectedIndex ?? -1,
 				visibleItemCount: comboBox.visibleItemCount ?? 0,
 				popupDirection: comboBox.popupDirection ?? 0,
+				...(comboBox.selectionController ? { selectionController: comboBox.selectionController } : {}),
 				sound: comboBox.sound ?? '',
 				soundVolumeScale: comboBox.soundVolumeScale ?? 1,
 			} satisfies UamComboBoxNode;
@@ -925,6 +934,7 @@ function normalizeDisplayNode(node: UamDisplayNode): UamDisplayNode {
 				src: progressBar.src ?? '',
 				packageId: progressBar.packageId ?? '',
 				...(progressBar.pageController ? { pageController: progressBar.pageController } : {}),
+				...(progressBar.fileName ? { fileName: progressBar.fileName } : {}),
 				titleType: progressBar.titleType ?? 0,
 				min: progressBar.min ?? 0,
 				max: progressBar.max ?? 100,
@@ -943,6 +953,7 @@ function normalizeDisplayNode(node: UamDisplayNode): UamDisplayNode {
 				src: slider.src ?? '',
 				packageId: slider.packageId ?? '',
 				...(slider.pageController ? { pageController: slider.pageController } : {}),
+				...(slider.fileName ? { fileName: slider.fileName } : {}),
 				titleType: slider.titleType ?? 0,
 				min: slider.min ?? 0,
 				max: slider.max ?? 100,
@@ -959,6 +970,7 @@ function normalizeDisplayNode(node: UamDisplayNode): UamDisplayNode {
 				src: scrollBar.src ?? '',
 				packageId: scrollBar.packageId ?? '',
 				...(scrollBar.pageController ? { pageController: scrollBar.pageController } : {}),
+				...(scrollBar.fileName ? { fileName: scrollBar.fileName } : {}),
 				fixedGripSize: scrollBar.fixedGripSize ?? false,
 			} satisfies UamScrollBarNode;
 		}
@@ -998,7 +1010,7 @@ function normalizeControllerModel(controller: UamControllerModel): UamController
 		alias: controller.alias ?? '',
 		exported: controller.exported ?? false,
 		homePageType,
-		homePage: homePageType === 'specific' || homePageType === 'variable' ? controller.homePage ?? '' : '',
+		homePage: homePageType === 'specific' || homePageType === 'variable' ? (controller.homePage ?? '') : '',
 		pages: (controller.pages ?? []).map(normalizeControllerPage),
 		actions: (controller.actions ?? []).map(normalizeControllerAction),
 	};
@@ -1037,6 +1049,7 @@ function normalizeTransitionModel(transition: UamTransitionModel): UamTransition
 }
 
 function normalizeComponentModel(component: UamComponentModel): UamComponentModel {
+	const relations = normalizeRelations(component.relations);
 	return {
 		size: {
 			width: component.size?.width ?? 0,
@@ -1044,6 +1057,7 @@ function normalizeComponentModel(component: UamComponentModel): UamComponentMode
 		},
 		properties: normalizeComponentProperties(component.properties),
 		customData: component.customData ?? '',
+		...(relations.length > 0 ? { relations } : {}),
 		displayList: (component.displayList ?? []).map(normalizeDisplayNode),
 		controllers: (component.controllers ?? []).map(normalizeControllerModel),
 		transitions: (component.transitions ?? []).map(normalizeTransitionModel),
@@ -1073,9 +1087,7 @@ export function createDefaultUamMovieClipResourceProperties(): UamMovieClipResou
 	};
 }
 
-function normalizeImageResourceProperties(
-	properties: UamImageResourceProperties,
-): UamImageResourceProperties {
+function normalizeImageResourceProperties(properties: UamImageResourceProperties): UamImageResourceProperties {
 	if (!properties) return properties;
 	return {
 		textureSetMode: properties.textureSetMode,
@@ -1083,6 +1095,7 @@ function normalizeImageResourceProperties(
 		quality: properties.quality,
 		smoothing: properties.smoothing,
 		duplicatePadding: properties.duplicatePadding,
+		...(properties.disableTrim ? { disableTrim: true } : {}),
 		scaleOption: properties.scaleOption,
 		scale9Grid: properties.scale9Grid ? [...properties.scale9Grid] : null,
 		tileGridIndice: properties.tileGridIndice,
@@ -1094,6 +1107,7 @@ function normalizeMovieClipResourceProperties(
 ): UamMovieClipResourceProperties {
 	if (!properties) return properties;
 	return {
+		...(properties.textureSetMode ? { textureSetMode: properties.textureSetMode } : {}),
 		interval: properties.interval,
 		repeatDelay: properties.repeatDelay,
 		swing: properties.swing,
@@ -1109,7 +1123,14 @@ function normalizeMovieClipResourceProperties(
 	};
 }
 
-function normalizeAssetResource(resource: UamAssetResource): UamAssetResource {
+function normalizeSourceBytes(sourceBytes: Uint8Array, cloneBytes: boolean): Uint8Array {
+	if (cloneBytes || (typeof SharedArrayBuffer !== 'undefined' && sourceBytes.buffer instanceof SharedArrayBuffer)) {
+		return new Uint8Array(sourceBytes);
+	}
+	return sourceBytes;
+}
+
+function normalizeAssetResource(resource: UamAssetResource, cloneBytes: boolean): UamAssetResource {
 	const sourceBytes = resource.sourceBytes;
 	const base = {
 		kind: resource.kind,
@@ -1120,7 +1141,9 @@ function normalizeAssetResource(resource: UamAssetResource): UamAssetResource {
 		favorite: resource.favorite ?? false,
 		branch: resource.branch ?? '',
 		branchItemIds: [...(resource.branchItemIds ?? [])],
-		...(sourceBytes === undefined ? {} : { sourceBytes: sourceBytes ? new Uint8Array(sourceBytes) : null }),
+		...(sourceBytes === undefined
+			? {}
+			: { sourceBytes: sourceBytes ? normalizeSourceBytes(sourceBytes, cloneBytes) : null }),
 		...(resource.sourcePath ? { sourcePath: resource.sourcePath } : {}),
 	};
 	if (resource.kind === 'image') {
@@ -1158,7 +1181,7 @@ function normalizeAssetResource(resource: UamAssetResource): UamAssetResource {
 	};
 }
 
-function normalizeResource(resource: UamResource): UamResource {
+function normalizeResource(resource: UamResource, cloneBytes: boolean): UamResource {
 	if (resource.kind === 'component') {
 		return {
 			kind: 'component',
@@ -1172,17 +1195,19 @@ function normalizeResource(resource: UamResource): UamResource {
 			component: normalizeComponentModel(resource.component),
 		} satisfies UamComponentResource;
 	}
-	return normalizeAssetResource(resource);
+	return normalizeAssetResource(resource, cloneBytes);
 }
 
-function normalizePackage(pkg: UamPackage): UamPackage {
-	const resources = (pkg.resources ?? []).map(normalizeResource);
-	const folders = (pkg.folders ?? []).map((folder): UamResourceFolder => ({
-		branch: folder.branch ?? '',
-		path: normalizeResourceFolderPath(folder.path),
-		favorite: folder.favorite ?? false,
-		atlas: folder.atlas ?? '',
-	}));
+function normalizePackage(pkg: UamPackage, cloneBytes: boolean): UamPackage {
+	const resources = (pkg.resources ?? []).map((resource) => normalizeResource(resource, cloneBytes));
+	const folders = (pkg.folders ?? []).map(
+		(folder): UamResourceFolder => ({
+			branch: folder.branch ?? '',
+			path: normalizeResourceFolderPath(folder.path),
+			favorite: folder.favorite ?? false,
+			atlas: folder.atlas ?? '',
+		}),
+	);
 	const folderKeys = new Set(folders.map((folder) => `${folder.branch}\0${folder.path}`));
 	for (const resource of resources) {
 		const segments = normalizeResourceFolderPath(resource.path).split('/').filter(Boolean);
@@ -1207,7 +1232,12 @@ function normalizePackage(pkg: UamPackage): UamPackage {
 	};
 }
 
-export function normalizeUamProject(project: UamProject): UamProject {
+export interface NormalizeUamProjectOptions {
+	cloneBytes?: boolean;
+}
+
+export function normalizeUamProjectInternal(project: UamProject, options: NormalizeUamProjectOptions = {}): UamProject {
+	const cloneBytes = options.cloneBytes ?? true;
 	const settings = project.settings ?? {};
 	return {
 		projectId: project.projectId,
@@ -1220,6 +1250,10 @@ export function normalizeUamProject(project: UamProject): UamProject {
 			common: settings.common ?? {},
 			adaptation: settings.adaptation ?? {},
 		}),
-		packages: (project.packages ?? []).map(normalizePackage),
+		packages: (project.packages ?? []).map((pkg) => normalizePackage(pkg, cloneBytes)),
 	};
+}
+
+export function normalizeUamProject(project: UamProject): UamProject {
+	return normalizeUamProjectInternal(project, { cloneBytes: true });
 }

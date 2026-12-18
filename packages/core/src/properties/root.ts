@@ -1,6 +1,6 @@
 import type { Graph } from 'property-graph';
 import { RefSet } from 'property-graph';
-import { type Nullable, PropertyType, VERSION } from '../constants.js';
+import { type Nullable, PropertyType } from '../constants.js';
 import type { Extension } from '../extension.js';
 import { ExtensibleProperty, type IExtensibleProperty } from './extensible-property.js';
 import type { ExtensionProperty } from './extension-property.js';
@@ -39,7 +39,7 @@ export class Root extends ExtensibleProperty<IRoot> {
 		return Object.assign(super.getDefaults(), {
 			projectId: '',
 			projectType: 0,
-			version: VERSION,
+			version: '3.0',
 			branches: [],
 			settings: {},
 			packages: new RefSet<Package>(),
@@ -64,10 +64,10 @@ export class Root extends ExtensibleProperty<IRoot> {
 		this.set('projectId', other.get('projectId'));
 		this.set('projectType', other.get('projectType'));
 		this.set('version', other.get('version'));
-		this.set('branches', other.get('branches'));
-		this.set('settings', other.get('settings'));
+		this.set('branches', [...other.get('branches')]);
+		this.set('settings', structuredClone(other.get('settings')));
 		this.setName(other.getName());
-		this.setExtras({ ...other.getExtras() });
+		this.setExtras(structuredClone(other.getExtras()));
 
 		for (const extensionName of other.listRefMapKeys('extensions')) {
 			const otherExtension = other.getExtension(extensionName) as ExtensionProperty;
@@ -117,7 +117,10 @@ export class Root extends ExtensibleProperty<IRoot> {
 	}
 
 	public setBranches(branches: string[]): this {
-		return this.set('branches', [...new Set(branches)].sort((left, right) => left.localeCompare(right)));
+		return this.set(
+			'branches',
+			[...new Set(branches)].sort((left, right) => left.localeCompare(right)),
+		);
 	}
 
 	public addBranch(branch: string): this {

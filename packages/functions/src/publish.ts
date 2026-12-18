@@ -1,5 +1,5 @@
+import { BinaryWriter } from '@openfairygui/core/project-io';
 import {
-	BinaryWriter,
 	type BinaryWriterOptions,
 	type Document,
 	type FileSystem,
@@ -12,7 +12,13 @@ import { atlas } from './atlas.js';
 import { collectFontTexture, prepareMovieClipResource } from './atlas/inputs.js';
 import type { PreparedJtaData } from './atlas/jta.js';
 import { publishCodeGeneration, resolveProjectBasePath } from './codegen.js';
-import { dirname, expandPathVariables, isAbsolutePathLike, trimTrailingSlashes } from './path-utils.js';
+import {
+	assertSafeOutputFileName,
+	dirname,
+	expandPathVariables,
+	isAbsolutePathLike,
+	trimTrailingSlashes,
+} from './path-utils.js';
 import { formatPluginError, type LoadedPlugin, shouldAbortPluginFailure } from './plugins/types.js';
 import type { PublishFileSystem } from './publish/contracts.js';
 import {
@@ -21,10 +27,7 @@ import {
 	isFontResource,
 	isMovieClipResource,
 } from './publish/package-context.js';
-import {
-	exportPackageExternalResources,
-	exportPackageSounds,
-} from './publish/external-resources.js';
+import { exportPackageExternalResources, exportPackageSounds } from './publish/external-resources.js';
 import {
 	resolvePublishAtlasRuntimeOptions,
 	resolvePublishFileName,
@@ -52,6 +55,7 @@ interface ResolvedProjectPublishConfig extends ResolvedPublishOptions {
 interface ResolvedPackagePublishPlan {
 	context: PackagePublishContext;
 	pkg: Package;
+	projectType: number;
 	outputDir?: string;
 	publishName: string;
 	fileName: string;
@@ -111,6 +115,14 @@ function toBinaryWriterFileSystem(fs: PublishFileSystem): FileSystem {
 		join: fs.join,
 		dirname,
 	};
+}
+
+function selectPublishPackages(packages: Package[], requested?: string[]): Package[] {
+	if (!requested?.length) return packages;
+	const names = new Set(requested);
+	const unknown = [...names].filter((name) => !packages.some((pkg) => pkg.getName() === name));
+	if (unknown.length > 0) throw new Error(`publish: Unknown package names: ${unknown.join(', ')}`);
+	return packages.filter((pkg) => names.has(pkg.getName()));
 }
 
 /**
@@ -180,48 +192,72 @@ export function publish(options: PublishOptions): Transform {
 			config: ResolvedProjectPublishConfig,
 			projectBasePath?: string,
 		): Omit<ResolvedPackagePublishPlan, 'context'> => {
-			const publishName = pkg.getPublishName() || pkg.getName();
+			const publishName = assertSafeOutputFileName(pkg.getPublishName() || pkg.getName(), 'package publish name');
+			if (config.activeBranch) {
+				assertSafeOutputFileName(config.activeBranch, 'publish branch name');
+			}
 			const customProperties = doc.getRoot().getSettings().customProperties ?? {};
 			let outputDir: string | undefined;
 
 			if (options.output) {
 				outputDir = trimTrailingSlashes(options.output);
 			} else {
+				const isActiveBranchPublish = !config.includeBranches && Boolean(config.activeBranch);
 				const candidates: Array<string | undefined> = [];
-				if (!config.includeBranches && config.activeBranch) {
+				if (isActiveBranchPublish) {
 					candidates.push(pkg.getPublishBranchPath(), config.globalBranchOutputPath);
 				}
 				candidates.push(pkg.getPublishPath(), config.globalOutputPath);
 
 				for (const candidate of candidates) {
-					const expanded = expandPathVariables(
-						expandPathVariables(candidate ?? '', { publish_file_name: publishName }), customProperties,
-					);
+					const rawCandidate = candidate?.trim() ?? '';
+					if (!rawCandidate) continue;
+					const hasBranchVar = rawCandidate.includes('{branch_name}');
+					const expanded = expandPathVariables(rawCandidate, {
+						...customProperties,
+						publish_file_name: publishName,
+						branch_name: isActiveBranchPublish ? config.activeBranch : '',
+					});
 					const resolved = resolveConfiguredOutputPath(expanded, projectBasePath);
 					if (!resolved) continue;
-					outputDir = resolved;
+					outputDir =
+						isActiveBranchPublish && !hasBranchVar
+							? trimTrailingSlashes(
+									options.fs
+										? options.fs.join(resolved, config.activeBranch)
+										: joinPathSegments(resolved, config.activeBranch),
+								)
+							: resolved;
 					break;
 				}
 			}
 			const sourceAtlas = pkg.getSourceAtlasSettings();
 			const usePackageAtlas = !sourceAtlas.useGlobal;
+			const supportsExtractAlpha =
+				config.projectType === ProjectType.Unity || config.projectType === ProjectType.Cocos2dx;
 			const atlas: ResolvedPublishAtlasOptions = {
 				...config.atlas,
 				maxSize: options.atlas?.maxSize ?? (usePackageAtlas ? sourceAtlas.maxSize : config.atlas.maxSize),
-				allowRotation: config.projectType === ProjectType.LayaBox
-					? false
-					: (options.atlas?.allowRotation ?? (usePackageAtlas ? sourceAtlas.allowRotation : config.atlas.allowRotation)),
-				powerOfTwo: options.atlas?.powerOfTwo
-					?? (usePackageAtlas ? sourceAtlas.sizeOption === 'pot' : config.atlas.powerOfTwo),
+				allowRotation:
+					config.projectType === ProjectType.LayaBox
+						? false
+						: (options.atlas?.allowRotation ??
+							(usePackageAtlas ? sourceAtlas.allowRotation : config.atlas.allowRotation)),
+				powerOfTwo:
+					options.atlas?.powerOfTwo ??
+					(usePackageAtlas ? sourceAtlas.sizeOption === 'pot' : config.atlas.powerOfTwo),
 				maxAtlasIndex: options.atlas?.maxAtlasIndex ?? sourceAtlas.maxIndex,
-				multipleOfFour: options.atlas?.multipleOfFour
-					?? (usePackageAtlas ? sourceAtlas.sizeOption === 'mof' : config.atlas.multipleOfFour),
+				multipleOfFour:
+					options.atlas?.multipleOfFour ??
+					(usePackageAtlas ? sourceAtlas.sizeOption === 'mof' : config.atlas.multipleOfFour),
 				square: options.atlas?.square ?? (usePackageAtlas ? sourceAtlas.forceSquare : config.atlas.square),
 				multiPage: options.atlas?.multiPage ?? (usePackageAtlas ? sourceAtlas.paging : config.atlas.multiPage),
-				extractAlpha: config.projectType === ProjectType.Unity && (
-					options.atlas?.extractAlpha
-					?? (usePackageAtlas || sourceAtlas.extractAlpha ? sourceAtlas.extractAlpha : config.atlas.extractAlpha)
-				),
+				extractAlpha:
+					supportsExtractAlpha &&
+					(options.atlas?.extractAlpha ??
+						(usePackageAtlas || sourceAtlas.extractAlpha
+							? sourceAtlas.extractAlpha
+							: config.atlas.extractAlpha)),
 			};
 
 			// Unity (bytes) format: nest inside {PkgName}/ subfolder.
@@ -231,9 +267,10 @@ export function publish(options: PublishOptions): Transform {
 
 			return {
 				pkg,
+				projectType: config.projectType,
 				outputDir,
 				publishName,
-				fileName: resolvePublishFileName(publishName, config.fileExtension),
+				fileName: resolvePublishFileName(publishName, config.fileExtension, config.projectType),
 				compressed: config.compressed,
 				fileExtension: config.fileExtension,
 				includeBranches: config.includeBranches,
@@ -285,6 +322,7 @@ export function publish(options: PublishOptions): Transform {
 					options.basePath,
 					options.fs,
 					options.atlas?.readFileRaw ?? options.fs.readFileRaw,
+					plan.projectType,
 				);
 			}
 
@@ -300,16 +338,23 @@ export function publish(options: PublishOptions): Transform {
 				readFileRaw: options.atlas?.readFileRaw ?? options.fs?.readFileRaw,
 				strictOutput: options.fs !== undefined,
 				preparedMovieClips,
-				publishResources: new Map(plan.pkg.listResources()
-					.filter((resource) => plan.context.publishedResourceIds.has(resource.getId()))
-					.map((resource) => [resource, plan.context.effectiveResourceIds.get(resource.getId()) ?? resource.getId()])),
+				publishResources: new Map(
+					plan.pkg
+						.listResources()
+						.filter((resource) => plan.context.publishedResourceIds.has(resource.getId()))
+						.map((resource) => [
+							resource,
+							plan.context.effectiveResourceIds.get(resource.getId()) ?? resource.getId(),
+						]),
+				),
 				packages: [plan.pkg.getName()],
 				...atlasRuntimeOptions,
 			})(doc);
 
 			if (!options.fs) return;
 
-			const filePath = options.fs.join(plan.outputDir!, plan.fileName);
+			const safeFileName = assertSafeOutputFileName(plan.fileName, 'published package binary filename');
+			const filePath = options.fs.join(plan.outputDir!, safeFileName);
 			const bwOptions: BinaryWriterOptions = {
 				compressed: plan.compressed,
 				packageIndex,
@@ -326,16 +371,12 @@ export function publish(options: PublishOptions): Transform {
 		const logger = doc.getLogger();
 		const projectBasePath = resolveProjectBasePath(options.basePath) || doc.getProjectDir?.() || '';
 		const plugins = options.plugins ?? [];
+
+		// Reject invalid requests before hooks, then include any hook changes in the plan.
+		selectPublishPackages(root.listPackages(), resolveProjectPublishConfig().packages);
 		await runPublishPluginHook(plugins, 'onPublishStart', doc, options);
-
 		const resolved = resolveProjectPublishConfig();
-
-		// Step 1: Determine which packages to publish
-		let allPackages = root.listPackages();
-		if (resolved.packages && resolved.packages.length > 0) {
-			const names = new Set(resolved.packages);
-			allPackages = allPackages.filter((p) => names.has(p.getName()));
-		}
+		const allPackages = selectPublishPackages(root.listPackages(), resolved.packages);
 
 		if (allPackages.length === 0) {
 			logger.warn('publish: No packages to publish.');
@@ -355,22 +396,31 @@ export function publish(options: PublishOptions): Transform {
 			// Font image dependencies must be known before selecting resources and merging branches.
 			for (const font of pkg.listResources().filter(isFontResource)) {
 				await collectFontTexture(doc, font, pkg, {
-					basePath: options.basePath, readFileRaw: options.atlas?.readFileRaw ?? options.fs?.readFileRaw,
+					basePath: options.basePath,
+					readFileRaw: options.atlas?.readFileRaw ?? options.fs?.readFileRaw,
 				});
 			}
 			// Compute dependency list and selected publish artifacts before atlas packing,
 			// so merged-branch publishes can pack the overridden resources with main IDs.
-			_computeDependencies(doc, pkg, pkgMap);
-			contexts.set(pkg, await preparePackagePublishContext(pkg, options.basePath, options.encoder, {
-				projectType: resolved.projectType,
+			_computeDependencies(doc, pkg, pkgMap, {
 				includeBranches: resolved.includeBranches,
 				activeBranch: resolved.activeBranch,
-				includeHighResolution: resolved.includeHighResolution,
-			}));
+			});
+			contexts.set(
+				pkg,
+				await preparePackagePublishContext(pkg, options.basePath, options.encoder, {
+					doc,
+					projectType: resolved.projectType,
+					includeBranches: resolved.includeBranches,
+					activeBranch: resolved.activeBranch,
+					includeHighResolution: resolved.includeHighResolution,
+				}),
+			);
 		}
 
 		const plans: ResolvedPackagePublishPlan[] = allPackages.map((pkg) => ({
-			...resolvePackagePublishPlan(pkg, resolved, projectBasePath), context: contexts.get(pkg)!,
+			...resolvePackagePublishPlan(pkg, resolved, projectBasePath),
+			context: contexts.get(pkg)!,
 		}));
 
 		if (!options.fs) {
@@ -461,12 +511,20 @@ export function publish(options: PublishOptions): Transform {
 }
 
 /**
- * Scan component children for font="ui://..." references to build dependency list.
- * The editor only adds dependencies for packages referenced via bitmap font URLs.
+ * Collect cross-package resource dependencies referenced by published resources in a package.
  * @internal
  */
-function _computeDependencies(doc: Document, pkg: Package, pkgMap: Map<string, Package>): void {
-	const referencedPkgIds = collectPackageResourceReferences(pkg, doc).packageIds;
+function _computeDependencies(
+	doc: Document,
+	pkg: Package,
+	pkgMap: Map<string, Package>,
+	branchOptions: { includeBranches: boolean; activeBranch: string },
+): void {
+	const referencedPkgIds = collectPackageResourceReferences(pkg, doc, {
+		exportedOnly: true,
+		includeBranches: branchOptions.includeBranches,
+		activeBranch: branchOptions.activeBranch,
+	}).packageIds;
 	const packageOrder = new Map(
 		doc
 			.getRoot()

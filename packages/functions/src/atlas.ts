@@ -82,8 +82,7 @@ export interface AtlasOptions {
 	trimImage?: boolean;
 
 	/**
-	 * Base path for reading source images. If not set, images must have
-	 * their pixel data stored in extras._imageData as Uint8Array.
+	 * Base path for reading source images and package assets from disk.
 	 */
 	basePath?: string;
 
@@ -151,7 +150,15 @@ export interface AtlasOptions {
 const ATLAS_DEFAULTS: Required<
 	Omit<
 		AtlasOptions,
-		'publishResources' | 'packages' | 'encoder' | 'basePath' | 'outputPath' | 'mkdir' | 'readFileRaw' | 'preparedMovieClips' | 'onFileWritten'
+		| 'publishResources'
+		| 'packages'
+		| 'encoder'
+		| 'basePath'
+		| 'outputPath'
+		| 'mkdir'
+		| 'readFileRaw'
+		| 'preparedMovieClips'
+		| 'onFileWritten'
 	>
 > = {
 	maxSize: 2048,
@@ -212,15 +219,25 @@ interface ChildWithReferenceUrls extends HasOptionalSrc, HasOptionalUrl {
 	listGears?(): Gear[];
 }
 
-function getSelectedSkeletonDependencyImageIds(resources: PackageResource[]): Set<string> {
+function getSelectedSkeletonDependencyImageIds(
+	resources: PackageResource[],
+	selectedResources?: ReadonlyMap<PackageResource, string>,
+): Set<string> {
 	const imageIds = new Set<string>();
-	const resourcesById = new Map(resources.map((resource) => [resource.getId(), resource] as const));
+	const resourcesById = new Map<string, PackageResource>();
+	for (const resource of resources) {
+		resourcesById.set(resource.getId(), resource);
+		const effectiveId = selectedResources?.get(resource);
+		if (effectiveId && !resourcesById.has(effectiveId)) {
+			resourcesById.set(effectiveId, resource);
+		}
+	}
 	for (const resource of resources) {
 		if (!isSkeletonResource(resource)) continue;
 		for (const requiredId of resource.getRequireIds()) {
 			if (!requiredId) continue;
 			const required = resourcesById.get(requiredId);
-			if (required && isImageResource(required)) imageIds.add(requiredId);
+			if (required && isImageResource(required)) imageIds.add(required.getId());
 		}
 	}
 	return imageIds;
@@ -307,7 +324,9 @@ async function resolveEditorCompatibleResourceOrder(
 			]) {
 				await addResourceByLocalUiUrl(ref);
 			}
-			for (const item of refChild.getInstanceAutoClearItems?.() ? [] : (refChild.getInstanceComboItems?.() ?? [])) {
+			for (const item of refChild.getInstanceAutoClearItems?.()
+				? []
+				: (refChild.getInstanceComboItems?.() ?? [])) {
 				await addResourceByLocalUiUrl(item.icon ?? undefined);
 			}
 			for (const item of refChild.getAutoClearItems?.() ? [] : (refChild.getListItems?.() ?? [])) {
@@ -399,12 +418,11 @@ export function atlas(_options: AtlasOptions = {}): Transform {
 			const selectedResources = options.publishResources;
 			const hasPublishSelection =
 				selectedResources !== undefined && (options.strictOutput || selectedResources.size > 0);
-			const allResources =
-				hasPublishSelection
-					? pkg.listResources().filter((resource) => selectedResources!.has(resource))
-					: pkg.listResources();
+			const allResources = hasPublishSelection
+				? pkg.listResources().filter((resource) => selectedResources!.has(resource))
+				: pkg.listResources();
 			for (const font of allResources.filter(isFontResource)) await collectFontTexture(doc, font, pkg, options);
-			const skeletonDependencyImageIds = getSelectedSkeletonDependencyImageIds(allResources);
+			const skeletonDependencyImageIds = getSelectedSkeletonDependencyImageIds(allResources, selectedResources);
 			// Process resources in declaration order (matching editor behavior)
 			const orderedResources = await resolveEditorCompatibleResourceOrder(pkg, allResources);
 			const resourceOrder = new Map(orderedResources.map((resource, index) => [resource.getId(), index]));

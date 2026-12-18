@@ -1,3 +1,4 @@
+import { BinaryFormatError } from './errors.js';
 import { Inflate } from 'pako';
 import { Document } from '../document.js';
 import { FGUI_MAGIC } from '../constants.js';
@@ -33,7 +34,7 @@ function readLimits(options: BinaryReaderOptions): BinaryReadLimits {
 
 function inflateRawWithLimits(input: Uint8Array, limits: BinaryReadLimits): Uint8Array {
 	if (input.byteLength > limits.maxCompressedBytes) {
-		throw new Error(`FairyGUI binary compressed data exceeds ${limits.maxCompressedBytes} bytes.`);
+		throw new BinaryFormatError(`FairyGUI binary compressed data exceeds ${limits.maxCompressedBytes} bytes.`);
 	}
 	const maxOutputBytes = Math.min(
 		limits.maxDecompressedBytes,
@@ -43,15 +44,18 @@ function inflateRawWithLimits(input: Uint8Array, limits: BinaryReadLimits): Uint
 	let outputLength = 0;
 	const inflater = new Inflate({ raw: true });
 	inflater.onData = (chunk) => {
-		if (!(chunk instanceof Uint8Array)) throw new Error('FairyGUI binary inflate returned non-binary data.');
+		if (!(chunk instanceof Uint8Array))
+			throw new BinaryFormatError('FairyGUI binary inflate returned non-binary data.');
 		outputLength += chunk.byteLength;
 		if (outputLength > maxOutputBytes) {
-			throw new Error(`FairyGUI binary decompressed data exceeds the configured ${maxOutputBytes} byte budget.`);
+			throw new BinaryFormatError(
+				`FairyGUI binary decompressed data exceeds the configured ${maxOutputBytes} byte budget.`,
+			);
 		}
 		chunks.push(chunk);
 	};
 	inflater.push(input, true);
-	if (inflater.err !== 0) throw new Error(`Invalid compressed FairyGUI binary data: ${inflater.msg}`);
+	if (inflater.err !== 0) throw new BinaryFormatError(`Invalid compressed FairyGUI binary data: ${inflater.msg}`);
 	const output = new Uint8Array(outputLength);
 	let offset = 0;
 	for (const chunk of chunks) {
@@ -84,26 +88,6 @@ type BinItemType = (typeof BinItemType)[keyof typeof BinItemType];
 interface BinaryDependency {
 	id: string;
 	name: string;
-}
-
-interface RawBinarySlice {
-	buffer: ArrayBufferLike;
-	byteOffset: number;
-	byteLength: number;
-}
-
-interface BinarySpriteEntry {
-	itemId: string;
-	atlasId: string;
-	x: number;
-	y: number;
-	w: number;
-	h: number;
-	rotated: boolean;
-	offsetX: number;
-	offsetY: number;
-	originalWidth: number;
-	originalHeight: number;
 }
 
 interface BranchAwarePackageResource {
@@ -159,14 +143,6 @@ function parseAtlasIndex(id: string): number {
 	return match ? Number.parseInt(match[1] ?? '0', 10) : 0;
 }
 
-interface BinaryPackageExtras extends Record<string, unknown> {
-	sprites?: BinarySpriteEntry[];
-}
-
-interface ComponentBinaryExtras extends Record<string, unknown> {
-	_rawBinary?: RawBinarySlice;
-}
-
 interface PixelHitTestEntry {
 	itemId: string;
 	pixelWidth: number;
@@ -174,23 +150,11 @@ interface PixelHitTestEntry {
 	pixels: Uint8Array;
 }
 
-function toRawBinarySlice(buf: ByteBuffer): RawBinarySlice {
-	return {
-		buffer: buf.buffer,
-		byteOffset: buf.byteOffset,
-		byteLength: buf.byteLength,
-	};
-}
-
-function getPackageExtras(pkg: { getExtras(): Record<string, unknown> }): BinaryPackageExtras {
-	return pkg.getExtras() as BinaryPackageExtras;
-}
-
-function getComponentExtras(resource: { getExtras(): Record<string, unknown> }): ComponentBinaryExtras {
-	return resource.getExtras() as ComponentBinaryExtras;
-}
-
-function decodeMovieClipFrames(doc: Document, resource: ReturnType<Document['createMovieClipResource']>, buf: ByteBuffer): void {
+function decodeMovieClipFrames(
+	doc: Document,
+	resource: ReturnType<Document['createMovieClipResource']>,
+	buf: ByteBuffer,
+): void {
 	if (buf.byteLength === 0) return;
 	const indexTablePos = buf.pos;
 
@@ -203,7 +167,7 @@ function decodeMovieClipFrames(doc: Document, resource: ReturnType<Document['cre
 	if (!buf.seek(indexTablePos, 1)) return;
 	const frameCount = buf.getInt16();
 	for (let index = 0; index < frameCount; index += 1) {
-		const chunkSize = buf.getInt16();
+		const chunkSize = buf.getUint16();
 		const nextPos = buf.pos + chunkSize;
 		const frame = doc.createMovieFrame(`${resource.getId()}_${index}`);
 		frame
@@ -245,7 +209,7 @@ function decodeFontGlyphs(doc: Document, resource: ReturnType<Document['createFo
 	if (!buf.seek(indexTablePos, 1)) return;
 	const glyphCount = buf.getInt32();
 	for (let index = 0; index < glyphCount; index += 1) {
-		const chunkSize = buf.getInt16();
+		const chunkSize = buf.getUint16();
 		const nextPos = buf.pos + chunkSize;
 		const charId = buf.getUint16();
 		const glyph = doc.createFontGlyph(`${resource.getId()}_${charId || index}`);
@@ -270,8 +234,8 @@ function decodeFontGlyphs(doc: Document, resource: ReturnType<Document['createFo
  * Reads a published FairyGUI binary package (.fui / _fui.bytes) into a {@link Document}.
  *
  * Package items, sprite atlas mappings, and component structured data are parsed.
- * Component raw binary slices are still retained in extras for write-back, while the reader
- * now also expands controllers, transitions, gears, relations, and common display-list fields
+ * Components are decoded into formal properties and re-encoded for each output string table.
+ * Decoding also expands controllers, transitions, gears, relations, and common display-list fields
  * into the formal property graph.
  *
  * @category I/O
@@ -308,7 +272,7 @@ export class BinaryReader {
 	private _parsePackage(outer: ByteBuffer, doc: Document): Document {
 		// --- Header (always uncompressed) ---
 		if (outer.getUint32() !== FGUI_MAGIC) {
-			throw new Error('Invalid FairyGUI binary file: bad magic');
+			throw new BinaryFormatError('Invalid FairyGUI binary file: bad magic');
 		}
 
 		outer.version = outer.getInt32();
@@ -320,16 +284,12 @@ export class BinaryReader {
 		// --- Decompress remainder if needed ---
 		let buf: ByteBuffer;
 		if (compressed) {
-			const remaining = new Uint8Array(
-				outer.buffer,
-				outer.byteOffset + outer.pos,
-				outer.byteLength - outer.pos,
-			);
+			const remaining = new Uint8Array(outer.buffer, outer.byteOffset + outer.pos, outer.byteLength - outer.pos);
 			const decompressed = inflateRawWithLimits(remaining, this._limits);
 			buf = new ByteBuffer(decompressed.buffer, 0, decompressed.byteLength);
 		} else {
 			if (outer.byteLength - outer.pos > this._limits.maxDecompressedBytes) {
-				throw new Error(`FairyGUI binary data exceeds ${this._limits.maxDecompressedBytes} bytes.`);
+				throw new BinaryFormatError(`FairyGUI binary data exceeds ${this._limits.maxDecompressedBytes} bytes.`);
 			}
 			buf = outer;
 		}
@@ -339,8 +299,13 @@ export class BinaryReader {
 		const ver2 = buf.version >= 2;
 
 		// --- String table (block 4) ---
-		buf.seek(indexTablePos, 4);
+		if (!buf.seek(indexTablePos, 4)) {
+			throw new BinaryFormatError('Invalid FairyGUI binary file: missing string table block (4)');
+		}
 		const strCnt = buf.getInt32();
+		if (strCnt < 0) {
+			throw new BinaryFormatError(`Invalid FairyGUI binary file: negative string count (${strCnt})`);
+		}
 		const stringTable: string[] = [];
 		for (let i = 0; i < strCnt; i++) stringTable[i] = buf.readUTFString();
 		buf.stringTable = stringTable;
@@ -348,15 +313,25 @@ export class BinaryReader {
 		// Custom string overrides (block 5, optional)
 		if (buf.seek(indexTablePos, 5)) {
 			const cnt = buf.readInt32();
+			if (cnt < 0) {
+				throw new BinaryFormatError(`Invalid FairyGUI binary file: negative custom string count (${cnt})`);
+			}
 			for (let i = 0; i < cnt; i++) {
 				const index = buf.readUint16();
 				const len = buf.readInt32();
+				if (index >= stringTable.length || len < 0) {
+					throw new BinaryFormatError(
+						`Invalid FairyGUI binary file: custom string entry out of bounds (index=${index}, len=${len})`,
+					);
+				}
 				stringTable[index] = buf.getCustomString(len);
 			}
 		}
 
 		// --- Dependencies (block 0) ---
-		buf.seek(indexTablePos, 0);
+		if (!buf.seek(indexTablePos, 0)) {
+			throw new BinaryFormatError('Invalid FairyGUI binary file: missing dependency block (0)');
+		}
 		const depCnt = buf.getInt16();
 		const dependencies: BinaryDependency[] = [];
 		for (let i = 0; i < depCnt; i++) {
@@ -382,7 +357,7 @@ export class BinaryReader {
 		}
 		const pkg = getOrCreatePackage(doc, packageId, packageName);
 		if (pkg.listResources().length > 0 || pkg.listAtlases().length > 0) {
-			throw new Error(`Package "${packageName}" (${packageId}) has already been read.`);
+			throw new BinaryFormatError(`Package "${packageName}" (${packageId}) has already been read.`);
 		}
 		pkg.setBranchNames(packageBranches);
 		const atlasMap = new Map<string, ReturnType<Document['createAtlas']>>();
@@ -394,11 +369,17 @@ export class BinaryReader {
 		}
 
 		// --- Package items (block 1) ---
-		buf.seek(indexTablePos, 1);
+		if (!buf.seek(indexTablePos, 1)) {
+			throw new BinaryFormatError('Invalid FairyGUI binary file: missing package items block (1)');
+		}
 		const itemCnt = buf.getUint16();
 
 		for (let i = 0; i < itemCnt; i++) {
-			const nextPos = buf.getInt32() + buf.pos;
+			const itemLen = buf.getInt32();
+			if (itemLen < 0 || itemLen > buf.byteLength - buf.pos) {
+				throw new BinaryFormatError(`Invalid FairyGUI binary file: invalid package item length (${itemLen})`);
+			}
+			const nextPos = itemLen + buf.pos;
 
 			const itemType = buf.readByte() as BinItemType;
 			const itemId = buf.readS() ?? '';
@@ -413,8 +394,7 @@ export class BinaryReader {
 			switch (itemType) {
 				case BinItemType.Image: {
 					const res = doc.createImageResource(itemName);
-					res
-						.setId(itemId)
+					res.setId(itemId)
 						.setFileName(normalizePublishedImageFileName(itemName))
 						.setPath(itemPath)
 						.setExported(exported)
@@ -422,8 +402,10 @@ export class BinaryReader {
 						.setHeight(height);
 					const scaleOpt = buf.readByte();
 					if (scaleOpt === 1) {
-						const x = buf.getInt32(), y = buf.getInt32();
-						const w = buf.getInt32(), h = buf.getInt32();
+						const x = buf.getInt32(),
+							y = buf.getInt32();
+						const w = buf.getInt32(),
+							h = buf.getInt32();
 						const tileGridIndice = buf.getInt32();
 						res.setScaleOption(1).setScale9Grid([x, y, w, h]).setTileGridIndice(tileGridIndice);
 					} else if (scaleOpt === 2) {
@@ -437,8 +419,7 @@ export class BinaryReader {
 
 				case BinItemType.MovieClip: {
 					const res = doc.createMovieClipResource(itemName);
-					res
-						.setId(itemId)
+					res.setId(itemId)
 						.setFileName(`${itemName}.jta`)
 						.setPath(itemPath)
 						.setExported(exported)
@@ -454,12 +435,11 @@ export class BinaryReader {
 
 				case BinItemType.Sound: {
 					const res = doc.createSoundResource(itemName);
-					res
-						.setId(itemId)
+					res.setId(itemId)
 						.setPath(itemPath)
 						.setFile(normalizePublishedSoundFileName(itemName, itemFile))
 						.setExported(exported);
-					res.setExtras({ ...res.getExtras(), _publishedFile: itemFile });
+					res.setPublishedFile(itemFile);
 					pkg.addResource(res);
 					createdResource = res;
 					break;
@@ -468,7 +448,7 @@ export class BinaryReader {
 				case BinItemType.Misc: {
 					const res = doc.createMiscResource(itemName);
 					res.setId(itemId).setPath(itemPath).setFile(itemFile).setExported(exported);
-					res.setExtras({ ...res.getExtras(), _publishedFile: itemFile });
+					res.setPublishedFile(itemFile);
 					pkg.addResource(res);
 					createdResource = res;
 					break;
@@ -477,7 +457,7 @@ export class BinaryReader {
 				case BinItemType.Swf: {
 					const res = doc.createSwfResource(itemName);
 					res.setId(itemId).setPath(itemPath).setFile(itemFile).setExported(exported);
-					res.setExtras({ ...res.getExtras(), _publishedFile: itemFile });
+					res.setPublishedFile(itemFile);
 					pkg.addResource(res);
 					createdResource = res;
 					break;
@@ -489,12 +469,6 @@ export class BinaryReader {
 					const extensionTypeCode = buf.readByte();
 					const rawData = buf.readBuffer();
 					decodeComponentDefinition(res, rawData, extensionTypeCode, doc);
-					res.setExtras({
-						...getComponentExtras(res),
-						_rawBinary: toRawBinarySlice(rawData),
-					});
-					res._markBinaryClean();
-					doc._trackBinaryComponent();
 					pkg.addResource(res);
 					createdResource = res;
 					break;
@@ -513,11 +487,7 @@ export class BinaryReader {
 
 				case BinItemType.Atlas: {
 					const atlas = doc.createAtlas(itemId);
-					atlas
-						.setIndex(parseAtlasIndex(itemId))
-						.setFile(itemFile)
-						.setWidth(width)
-						.setHeight(height);
+					atlas.setIndex(parseAtlasIndex(itemId)).setFile(itemFile).setWidth(width).setHeight(height);
 					pkg.addAtlas(atlas);
 					atlasMap.set(itemId, atlas);
 					break;
@@ -525,15 +495,14 @@ export class BinaryReader {
 
 				case BinItemType.Spine: {
 					const res = doc.createSpineResource(itemName);
-					res
-						.setId(itemId)
+					res.setId(itemId)
 						.setPath(itemPath)
 						.setFile(itemFile)
 						.setExported(exported)
 						.setWidth(width)
 						.setHeight(height)
 						.setAnchor(buf.getFloat32(), buf.getFloat32());
-					res.setExtras({ ...res.getExtras(), _publishedFile: itemFile });
+					res.setPublishedFile(itemFile);
 					pkg.addResource(res);
 					createdResource = res;
 					break;
@@ -541,15 +510,14 @@ export class BinaryReader {
 
 				case BinItemType.DragonBones: {
 					const res = doc.createDragonBonesResource(itemName);
-					res
-						.setId(itemId)
+					res.setId(itemId)
 						.setPath(itemPath)
 						.setFile(itemFile)
 						.setExported(exported)
 						.setWidth(width)
 						.setHeight(height)
 						.setAnchor(buf.getFloat32(), buf.getFloat32());
-					res.setExtras({ ...res.getExtras(), _publishedFile: itemFile });
+					res.setPublishedFile(itemFile);
 					pkg.addResource(res);
 					createdResource = res;
 					break;
@@ -577,7 +545,9 @@ export class BinaryReader {
 					createdResource.setPath(itemPath);
 					createdResource.setBranch(branchName);
 					createdResource.setBranchItemIds(branchItemIds);
-					(createdResource as HighResolutionAwarePackageResource).setHighResolutionItemIds?.(highResolutionItemIds);
+					(createdResource as HighResolutionAwarePackageResource).setHighResolutionItemIds?.(
+						highResolutionItemIds,
+					);
 				}
 			}
 
@@ -585,16 +555,16 @@ export class BinaryReader {
 		}
 
 		// --- Sprite atlas mappings (block 2) ---
-		buf.seek(indexTablePos, 2);
-		const spriteCnt = buf.getUint16();
-		const sprites: BinarySpriteEntry[] = [];
+		const spriteCnt = buf.seek(indexTablePos, 2) ? buf.getUint16() : 0;
 
 		for (let i = 0; i < spriteCnt; i++) {
 			const nextPos = buf.getUint16() + buf.pos;
 			const itemId = buf.readS() ?? '';
 			const atlasId = buf.readS() ?? '';
-			const x = buf.getInt32(), y = buf.getInt32();
-			const w = buf.getInt32(), h = buf.getInt32();
+			const x = buf.getInt32(),
+				y = buf.getInt32();
+			const w = buf.getInt32(),
+				h = buf.getInt32();
 			const rotated = buf.readBool();
 			let offsetX = 0;
 			let offsetY = 0;
@@ -606,7 +576,6 @@ export class BinaryReader {
 				originalWidth = buf.getInt32();
 				originalHeight = buf.getInt32();
 			}
-			sprites.push({ itemId, atlasId, x, y, w, h, rotated, offsetX, offsetY, originalWidth, originalHeight });
 			const atlas = atlasMap.get(atlasId);
 			if (atlas) {
 				const sprite = doc.createSprite(itemId);
@@ -627,22 +596,29 @@ export class BinaryReader {
 			buf.pos = nextPos;
 		}
 
-		// Attach sprite map to package extras for consumers
-		pkg.setExtras({ ...getPackageExtras(pkg), sprites });
-
 		// --- PixelHitTest (block 3) ---
 		const pixelHitTests = new Map<string, PixelHitTestEntry>();
 		if (buf.seek(indexTablePos, 3)) {
 			const hitTestCnt = buf.getInt16();
 			for (let i = 0; i < hitTestCnt; i++) {
-				const nextPos = buf.getInt32() + buf.pos;
+				const hitTestLen = buf.getInt32();
+				if (hitTestLen < 0 || hitTestLen > buf.byteLength - buf.pos) {
+					throw new BinaryFormatError(
+						`Invalid FairyGUI binary file: invalid pixel hit-test length (${hitTestLen})`,
+					);
+				}
+				const nextPos = hitTestLen + buf.pos;
 				const itemId = buf.readS() ?? '';
 				buf.getInt32(); // deprecated offset field
 				const pixelWidth = buf.getInt32();
 				const scaleDenominator = buf.getUint8();
 				const byteLength = buf.getInt32();
 				const pixelBuffer = buf.readBuffer(byteLength);
-				const pixels = new Uint8Array(pixelBuffer.buffer, pixelBuffer.byteOffset, pixelBuffer.byteLength).slice();
+				const pixels = new Uint8Array(
+					pixelBuffer.buffer,
+					pixelBuffer.byteOffset,
+					pixelBuffer.byteLength,
+				).slice();
 				if (itemId) {
 					pixelHitTests.set(itemId, {
 						itemId,

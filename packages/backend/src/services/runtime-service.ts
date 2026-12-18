@@ -1,12 +1,11 @@
-import { capturedDirectoriesEqual, capturedFilesEqual, createCaptureFileSystem } from './capture-project.js';
-import { type FileSystem, ProjectReader, ProjectWriter } from '@openfairygui/core/project-io';
+import { type FileSystem, ProjectReader } from '@openfairygui/core/project-io';
+import { liftDocumentToUamProject, normalizeUamProject } from '@openfairygui/core/uam';
 import {
-	liftDocumentToUamProject,
-	materializeUamProject,
-	normalizeUamProject,
-	type UamProject,
-} from '@openfairygui/core/uam';
-import { assertProjectPathContained, normalizeComparablePath, resolveCanonicalProjectRoot } from '../path-policy.js';
+	assertProjectPathContained,
+	createProjectReadFailure,
+	normalizeComparablePath,
+	resolveCanonicalProjectRoot,
+} from '../path-policy.js';
 import type {
 	AdvisoryLockConflictError,
 	BackendCapabilityUnavailableError,
@@ -17,13 +16,14 @@ import type {
 	OpenProjectSessionInput,
 	ProjectRootNotAllowedError,
 	SessionIdConflictError,
+	SessionLimitExceededError,
 	SessionNotFoundError,
 	SessionCloseFailedError,
-} from '../runtime.js';
-import type { CacheService } from './cache-service.js';
+} from '../runtime/contracts.js';
 import { type BackendContext, type BackendSessionState, failure, success } from './context.js';
-import type { EventService } from './event-service.js';
+import type { SessionOperationQueue } from './session-operation-queue.js';
 import { createSessionNotFoundError, toSessionSnapshot } from './session-utils.js';
+import { evaluateUamFidelity } from './uam-fidelity.js';
 
 function randomId(): string {
 	return crypto.randomUUID();
@@ -90,42 +90,44 @@ function createProjectReaderFileSystem(
 	};
 }
 
-async function hasFullUamFidelity(
-	document: Awaited<ReturnType<ProjectReader['read']>>,
-	project: UamProject,
-): Promise<boolean> {
-	const sourceFiles = new Map<string, string | Uint8Array>();
-	const materializedFiles = new Map<string, string | Uint8Array>();
-	const sourceDirectories = new Set<string>();
-	const materializedDirectories = new Set<string>();
-	try {
-		await Promise.all([
-			new ProjectWriter(createCaptureFileSystem(sourceFiles, sourceDirectories)).write(document, 'Project.fairy'),
-			new ProjectWriter(createCaptureFileSystem(materializedFiles, materializedDirectories)).write(
-				materializeUamProject(project),
-				'Project.fairy',
-			),
-		]);
-	} catch {
-		return false;
-	}
-	return capturedFilesEqual(sourceFiles, materializedFiles)
-		&& capturedDirectoriesEqual(sourceDirectories, materializedDirectories);
+function extractFairyFileName(fairyPath: string): string {
+	return fairyPath.replace(/\\/g, '/').split('/').at(-1) || 'Project.fairy';
 }
 
 export class RuntimeService {
 	public constructor(
 		private readonly context: BackendContext,
-		private readonly cacheService: CacheService,
-		private readonly eventService: EventService,
+		private readonly sessionOperations: SessionOperationQueue,
 	) {}
+
+	public async expireIdleSession(sessionId: string, activity: number): Promise<void> {
+		const sessions = this.context.sessions;
+		if (this.sessionOperations.isBusy(sessionId)) {
+			sessions.touch(sessionId);
+			return;
+		}
+		await this.sessionOperations.run(sessionId, async () => {
+			const session = sessions.peek(sessionId);
+			if (!session || !sessions.isIdle(sessionId, activity)) return;
+			if (session.dirty) {
+				sessions.touch(sessionId);
+				return;
+			}
+			const result = await this.closeSession({ sessionId });
+			if (!result.ok) sessions.touch(sessionId);
+		});
+	}
 
 	public async openSession(input: {
 		projectPath: string;
 	}): Promise<
 		BackendResult<
 			BackendSessionSnapshot,
-			InProcessLockConflictError | AdvisoryLockConflictError | BackendCapabilityUnavailableError | ProjectRootNotAllowedError
+			| InProcessLockConflictError
+			| AdvisoryLockConflictError
+			| BackendCapabilityUnavailableError
+			| ProjectRootNotAllowedError
+			| SessionLimitExceededError
 		>
 	> {
 		const startedAt = Date.now();
@@ -133,32 +135,55 @@ export class RuntimeService {
 			return failure('runtime', startedAt, createCapabilityUnavailableError('fileSystem'));
 		}
 		const fileSystem = this.context.fileSystem;
-		if (this.context.allowedProjectRoots?.length) {
-			let allowed = false;
+		const isAllowedPath = async (candidatePath: string): Promise<boolean> => {
+			if (!this.context.allowedProjectRoots) return true;
 			for (const root of this.context.allowedProjectRoots) {
 				try {
-					await assertProjectPathContained(fileSystem, root, input.projectPath);
-					allowed = true;
-					break;
+					await assertProjectPathContained(fileSystem, root, candidatePath);
+					return true;
 				} catch (error) {
 					if ((error as { code?: unknown }).code !== 'EACCES') throw error;
 				}
 			}
-			if (!allowed) {
-				return failure('runtime', startedAt, {
-					code: 'project_root_not_allowed',
-					message: 'Project path is outside the configured allowed roots.',
-					projectPath: input.projectPath,
-				});
-			}
+			return false;
+		};
+		if (!(await isAllowedPath(input.projectPath))) {
+			return failure('runtime', startedAt, {
+				code: 'project_root_not_allowed',
+				message: 'Project path is outside the configured allowed roots.',
+				projectPath: input.projectPath,
+			});
 		}
+		const resolvedInput = fileSystem.resolve(input.projectPath);
 		const resolved = await resolveCanonicalProjectRoot(fileSystem, input.projectPath);
 		const { fairyPath, canonicalProjectPath, canonicalPathKey } = resolved;
+		// Re-verify allowed roots after following .fairy resolution so a symlinked .fairy cannot escape.
+		if (!(await isAllowedPath(canonicalProjectPath)) || !(await isAllowedPath(fairyPath))) {
+			return failure('runtime', startedAt, {
+				code: 'project_root_not_allowed',
+				message: 'Project path is outside the configured allowed roots.',
+				projectPath: input.projectPath,
+			});
+		}
+		// Reject symlinks inside the caller-supplied project directory even when target lies in an allowed root.
+		const inputStat = await fileSystem.stat(resolvedInput).catch(() => null);
+		if (inputStat?.isDirectory()) {
+			await fileSystem.validateProjectRoot?.(resolvedInput);
+		} else if (inputStat?.isFile()) {
+			await fileSystem.validateProjectRoot?.(fileSystem.dirname(resolvedInput));
+		}
 		await fileSystem.validateProjectRoot?.(canonicalProjectPath);
-		const lockFilePath = fileSystem.getSessionLockPath?.(canonicalProjectPath)
-			?? fileSystem.join(canonicalProjectPath, '.openfairygui.backend.lock');
+		const lockFilePath =
+			fileSystem.getSessionLockPath?.(canonicalProjectPath) ??
+			fileSystem.join(canonicalProjectPath, '.openfairygui.backend.lock');
 		const sessionId = randomId();
-		const reservation = this.context.sessions.reserve(sessionId, { canonicalPathKey, canonicalProjectPath, lockFilePath });
+		const limit = this.context.sessions.checkCapacity();
+		if (limit) return failure('runtime', startedAt, limit);
+		const reservation = this.context.sessions.reserve(sessionId, {
+			canonicalPathKey,
+			canonicalProjectPath,
+			lockFilePath,
+		});
 		if ('code' in reservation) return failure('runtime', startedAt, reservation);
 
 		let sessionLock: BackendSessionLock | null = null;
@@ -178,9 +203,14 @@ export class RuntimeService {
 			);
 			const reader = new ProjectReader(createProjectReaderFileSystem(fileSystem, canonicalProjectPath));
 			const read = await reader.readDetailed(fairyPath, { hydrateResourceBytes: true });
-			if (!read.document) throw new Error(read.diagnostics[0]?.message ?? `Unable to read project: ${fairyPath}`);
+			if (!read.document) throw createProjectReadFailure(read.diagnostics[0]?.message);
 			const document = read.document;
 			const project = liftDocumentToUamProject(document);
+			const fidelity = await evaluateUamFidelity(document, project, {
+				readComplete: read.complete,
+				readDiagnostics: read.diagnostics,
+				fairyFileName: extractFairyFileName(fairyPath),
+			});
 			const session: BackendSessionState = {
 				sessionId,
 				fairyPath,
@@ -192,7 +222,8 @@ export class RuntimeService {
 				project,
 				readDiagnostics: read.diagnostics,
 				readComplete: read.complete,
-				uamFidelity: read.complete && (await hasFullUamFidelity(document, project)) ? 'full' : 'unsupported',
+				uamFidelity: fidelity.uamFidelity,
+				...(fidelity.uamFidelity === 'unsupported' ? { uamFidelityReport: fidelity.report } : {}),
 				revision: 0,
 				lastSavedRevision: 0,
 				pendingStaleSourceFiles: new Map(),
@@ -203,10 +234,8 @@ export class RuntimeService {
 				closed: false,
 			};
 			reservation.commit(session);
-			this.cacheService.refreshSession(session);
-			this.eventService.emit({ kind: 'session.opened', sessionId, canonicalPathKey, revision: session.revision });
 
-			return success('runtime', startedAt, toSessionSnapshot(session, this.context.capabilities), {
+			return success('runtime', startedAt, toSessionSnapshot(session), {
 				sessionId: session.sessionId,
 				revision: session.revision,
 			});
@@ -235,7 +264,10 @@ export class RuntimeService {
 
 	public openProjectSession(
 		input: OpenProjectSessionInput,
-	): BackendResult<BackendSessionSnapshot, InProcessLockConflictError | SessionIdConflictError> {
+	): BackendResult<
+		BackendSessionSnapshot,
+		InProcessLockConflictError | SessionIdConflictError | SessionLimitExceededError
+	> {
 		const startedAt = Date.now();
 		const sessionId = input.sessionId ?? randomId();
 		if (this.context.sessions.has(sessionId)) {
@@ -254,9 +286,13 @@ export class RuntimeService {
 		const canonicalPathKey =
 			storage?.canonicalPathKey ??
 			input.canonicalPathKey ??
-			(storage ? normalizeComparablePath(canonicalProjectPath) : canonicalProjectPath.toLowerCase());
+			(storage
+				? normalizeComparablePath(canonicalProjectPath, storage.fileSystem.caseSensitivePaths)
+				: canonicalProjectPath.toLowerCase());
 		// Normalize before claiming a path: malformed native input must not leave a reservation behind.
 		const project = normalizeUamProject(input.project);
+		const limit = this.context.sessions.checkCapacity();
+		if (limit) return failure('runtime', startedAt, limit);
 		const reservation = this.context.sessions.reserve(sessionId, { canonicalPathKey, canonicalProjectPath });
 		if ('code' in reservation) return failure('runtime', startedAt, reservation);
 
@@ -282,10 +318,8 @@ export class RuntimeService {
 			closed: false,
 		};
 		reservation.commit(session);
-		this.cacheService.refreshSession(session);
-		this.eventService.emit({ kind: 'session.opened', sessionId, canonicalPathKey, revision: session.revision });
 
-		return success('runtime', startedAt, toSessionSnapshot(session, this.context.capabilities), {
+		return success('runtime', startedAt, toSessionSnapshot(session), {
 			sessionId: session.sessionId,
 			revision: session.revision,
 		});
@@ -300,34 +334,26 @@ export class RuntimeService {
 			return failure('runtime', startedAt, createSessionNotFoundError(input.sessionId));
 		}
 
-		this.eventService.emit({
-			kind: 'session.closeRequested',
-			sessionId: session.sessionId,
-			canonicalPathKey: session.canonicalPathKey,
-			revision: session.revision,
-		});
 		try {
 			await session.sessionLock?.release();
 		} catch (error) {
-			return failure('runtime', startedAt, {
-				code: 'session_close_failed',
-				message: error instanceof Error ? error.message : String(error),
-				sessionId: session.sessionId,
-				lockFilePath: session.lockFilePath,
-			}, toSessionSnapshot(session, this.context.capabilities), { sessionId: session.sessionId, revision: session.revision });
+			return failure(
+				'runtime',
+				startedAt,
+				{
+					code: 'session_close_failed',
+					message: error instanceof Error ? error.message : String(error),
+					sessionId: session.sessionId,
+					lockFilePath: session.lockFilePath,
+				},
+				toSessionSnapshot(session),
+				{ sessionId: session.sessionId, revision: session.revision },
+			);
 		}
 		session.sessionLock = null;
 		session.lockHeld = false;
 		session.closed = true;
 		this.context.sessions.remove(session);
-		this.cacheService.removeSession(session.sessionId);
-		this.eventService.emit({
-			kind: 'session.closed',
-			sessionId: session.sessionId,
-			canonicalPathKey: session.canonicalPathKey,
-			revision: session.revision,
-		});
-		this.eventService.removeSession(session.sessionId);
 
 		return success(
 			'runtime',

@@ -4,10 +4,161 @@
 
 ## 未发布
 
-发布比较：
+## v0.10.x
 
-- 稳定线（`main`）：[v0.6.3...main](https://github.com/OpenFairyGUI/OpenFairyGUI/compare/v0.6.3...main)
-- 开发线（`next`）：[v0.6.3...next](https://github.com/OpenFairyGUI/OpenFairyGUI/compare/v0.6.3...next)
+### v0.10.0（[发布页](https://github.com/OpenFairyGUI/OpenFairyGUI/releases/tag/v0.10.0)）
+
+Stage B 契约瘦身与架构减负正式版（`BACKEND_CONTRACT_VERSION = 4.0.0`、Capability Schema `18`）：收敛全仓为纯 ESM（Node 22+）、重写轻量独占文件锁并取消外部进程探针、移除空载 `CacheService`/`EventService`、裁剪会话快照冗余 `capabilities`、统一 MCP / 契约二进制输入输出为 `base64` 并将 `tools/list` 总载荷缩减约 70%，在保留服务端严格校验的同时显著降低分发体积与工具发现上下文开销。
+
+破坏性变更：
+
+- workspace、build：全仓停止构建双份 `.cjs` / `.d.cts` 产物并从包导出移除 `require` 条件，收敛为纯 ESM 分发（依赖 Node 22+ 原生 ESM 与 `require(esm)` 单一模块图，保留 `ofgui` / `ofgui-mcp` 启动器）。
+- backend：以基于 `O_CREAT | O_EXCL` 的轻量独占锁文件替代原有磁盘 Lamport 面包店锁，移除 `.coordination/` 目录及 Windows 冷启动 `powershell.exe` / `ps` 外部进程探针（同机失活锁按 `pid` 存活与同进程 `processStartTime` 判断）。
+- backend、mcp：移除空载 `CacheService` 与 `EventService`（下线 `getEvents`、`getCacheSnapshot`、`refreshCache`、`event_cursor_invalid`、`openfairygui://backend/cache/{sessionId}` 及 `runtime.events` / `runtime.cache`），`BACKEND_CONTRACT_VERSION` 升至 `4.0.0`、Capability Schema 升至 `18`（17 个 Backend 方法 / 18 个 MCP 工具 / 103 条诊断码）。
+- backend、mcp：`BackendSessionSnapshot` 与 `toSessionSnapshot` 不再在每次调用返回或深拷贝完整 `capabilities`（改为独立调用 `getCapabilities` 获取）。
+- backend、mcp：废除 MCP / 契约中的 JSON 整数数组字节输入，输入与输出统一使用 `base64`（解码后合计上限 8 MiB，拒绝整数数组与非对齐输入），并改用线性长度模 4 配合 `^[A-Za-z0-9+/]*={0,2}$` 消除大载荷正则回溯栈溢出；MCP `tools/list` 改用保留各工具错误码与宿主 `policy.failureSchema` 的精简输出信封（`tools/list` 总载荷 `1,031,108 B → 306,741 B`、`outputSchema` `750,291 B → 14,179 B`），服务端运行仍按完整生成契约校验输出。
+
+其他：
+
+- 文档、契约与路线图：补齐英文 `docs/en/architecture-overview.md`、双语 `docs/guide/contracts.md` / `docs/en/guide/contracts.md` 尾段及双语 `project-validation.md` 锁探针说明，同步更新 `packages/{backend,mcp}/README.md`、`docs/guide/task-recipes.md`、`packages/mcp/AGENTS.md` 与 `ROADMAP.md` / `ROADMAP_EN.md`（并将三项未包含在本版的评测与评估事项顺延至 `v0.11.0`），重新生成 `CONTRACT_SNAPSHOT`（`489,709 B → 364,219 B`，`952 → 674` 个 `$defs`）与随包文档语料。
+
+### v0.10.0-rc.1（[发布页](https://github.com/OpenFairyGUI/OpenFairyGUI/releases/tag/v0.10.0-rc.1)）
+
+Stage B 契约瘦身与架构减负预发布候选版（`BACKEND_CONTRACT_VERSION = 4.0.0`、Capability Schema `18`、`npm` `next` 通道）：供外部宿主在正式合入前预验证纯 ESM 收敛、轻量独占锁、服务裁剪、`base64` 二进制 wire 编码与精简 `tools/list` 输出信封。
+
+破坏性变更：
+
+- workspace、build：全仓停止构建双份 `.cjs` / `.d.cts` 产物并从包导出移除 `require` 条件，收敛为纯 ESM 分发（依赖 Node 22+ 原生 ESM 与 `require(esm)` 单一模块图，保留 `ofgui` / `ofgui-mcp` 启动器）。
+- backend：以基于 `O_CREAT | O_EXCL` 的轻量独占锁文件替代原有磁盘 Lamport 面包店锁，移除 `.coordination/` 目录及 Windows 冷启动 `powershell.exe` / `ps` 子进程派生。
+- backend、mcp：移除空载 `CacheService` 与 `EventService`（下线 `getEvents`、`getCacheSnapshot`、`refreshCache`、`event_cursor_invalid`、`openfairygui://backend/cache/{sessionId}` 及 `runtime.events` / `runtime.cache`），`BACKEND_CONTRACT_VERSION` 升至 `4.0.0`、Capability Schema 升至 `18`（17 个 Backend 方法 / 18 个 MCP 工具 / 103 条诊断码）。
+- backend、mcp：`BackendSessionSnapshot` 与 `toSessionSnapshot` 不再在每次调用返回或深拷贝完整 `capabilities`（改为独立调用 `getCapabilities` 获取）。
+- backend、mcp：废除 MCP / 契约中的 JSON 整数数组字节输入，输入与输出统一使用 `base64`（解码后合计上限 8 MiB，拒绝整数数组与非对齐输入），并改用线性长度模 4 配合 `^[A-Za-z0-9+/]*={0,2}$` 消除 5 MiB–8 MiB 大载荷下的正则回溯栈溢出；MCP `tools/list` 改用保留各工具错误码与宿主 `policy.failureSchema` 的精简输出信封（`tools/list` 总载荷 `1,031,108 B → 306,741 B`、`outputSchema` `750,291 B → 14,179 B`），服务端运行仍按完整生成契约校验输出。
+
+其他：
+
+- 文档、契约与路线图：同步更新双语 `contracts.md`、`docs/architecture-overview.md`、`packages/{backend,mcp}/README.md`、`docs/guide/task-recipes.md`、`packages/mcp/AGENTS.md` 与 `ROADMAP.md` / `ROADMAP_EN.md`，重新生成 `CONTRACT_SNAPSHOT`（`489,709 B → 364,219 B`，`952 → 674` 个 `$defs`）与随包文档语料。
+
+## v0.9.x
+
+### v0.9.0（[发布页](https://github.com/OpenFairyGUI/OpenFairyGUI/releases/tag/v0.9.0)）
+
+非破坏性性能优化、UAM 事务引擎统一与 Agent / CLI 读写能力补齐：在不破坏公开 API 与 `BACKEND_CONTRACT_VERSION = 3.0.0` 的前提下消除事务冗余克隆并统一至单一 `transaction-uam-apply` 引擎，收敛 `ui://` 引用遍历，外置 Core 打包依赖并优化 MCP/CLI/文档索引路径；新增显示节点 `name`/`relations` 编辑与 `moveDisplayNode`（42 operations）、跨组件搜索 `searchDisplayNodes` 与批量实体查询 `queryEntities`（20 methods，能力 schema 17）、CLI `prune`/`rename`/`codegen` 及 `tx --ops -` stdin 与默认 revision 0。
+
+新功能：
+
+- core：为 `setDisplayNodeProps` 增加 `name` 与 `relations`（0..24 校验）更新支持，新增 `moveDisplayNode` 操作以调整组件内显示节点 z-order，事务操作总数扩充至 42 项并保持向后兼容。
+- backend、mcp：新增跨组件/按包筛选 `searchDisplayNodes` 与批量查询 `queryEntities`（每次 1..50 目标、单条 `not_found`/`ambiguous` 内联错误），开放对应 MCP 工具 `openfairygui_backend_search_display_nodes` 与 `openfairygui_backend_query_entities`（共 20 个 Backend 方法 / 21 个 MCP 工具）；能力 schema 版本提升至 17（`BACKEND_CONTRACT_VERSION` 保持 `3.0.0`，无破坏性变更）。
+- cli：新增 `ofgui prune`（支持 `--dry-run` 与 `--json`）、`ofgui rename`（支持 `--package`、`--resource`、`--to`、`--no-update-references`、`--dry-run` 与 `--json`）及 `ofgui codegen`（支持 `--output`、`--project-type` 与 `--json`），共 19 个 CLI 命令；增强 `ofgui tx apply` 支持 `--ops -` 从 stdin 读取操作列表并默认 `--expected-revision 0`。
+
+其他：
+
+- core、backend：引入内部 `normalizeUamProjectInternal(..., { cloneBytes: false })`（保留 `SharedArrayBuffer` 剥离边界）并在事务预检、应用与 `authoring-service` 复用已规范化基线和投影态，消除单次事务 7–8 次全工程字节克隆；将全部 14 项剩余资源/控制器/动效/Gear 操作迁入单一 `transaction-uam-apply` 引擎并移除 `transaction-document-apply.ts`。
+- core、functions：在 `@openfairygui/core` 新增并导出 `ParsedUiUrl`、`parseUiUrl` 与 `extractUiUrls` 工具，抽离共享 `packages/core/src/uam/ui-references.ts` 消除校验与预检重复遍历，并扩展 `packages/functions/src/publish/resource-references.ts` 供 `prune` 复用。
+- core、backend、cli、mcp：`packages/core` 主入口外置 `jpeg-js`/`pako`（仅保留 worker 独立内联）并通过 `interop` chunk 避免 CJS 循环依赖；MCP 缓存 `WeakMap` draft-07 wire schema、去除已预校验入参与非字节工具的重复深拷贝/二次序列化；Backend 延迟缓存文档搜索语料并导出轻量 `getInstalledContractToolBytePaths` 替代 CLI 大对象克隆，简化 CLI 命令注册复用。
+- 开发、文档与路线图：`.github/workflows/release.yml` 将 npm dist-tag 传播检查窗口从 2 分钟延长至 6 分钟并加上 `--prefer-online`；重新生成双语契约文档、`getting-started.md` 与 `README*`，并在 `ROADMAP.md` / `ROADMAP_EN.md` 正式登记 `v0.10.0` 契约瘦身与架构减负计划（`BACKEND_CONTRACT_VERSION 4.0.0`、纯 ESM、轻量文件锁等）。
+
+## v0.8.x
+
+### v0.8.1（[发布页](https://github.com/OpenFairyGUI/OpenFairyGUI/releases/tag/v0.8.1)）
+
+安全加固与全仓质量修复：封堵 SVG 实体/CSS 绕过、组件路径穿越与 `.fairy` 符号链接沙箱逃逸，修复 Core XML/二进制编解码与组件实例扩展往返缺陷，完善 `prune`/`rename`/图集/代码生成/恢复管线，修复 Backend 锁与会话清理、CLI 参数校验及 MCP `stdio.mjs` 直接启动问题。
+
+缺陷修复：
+
+- core：加固 SVG 安全校验（解码 XML 字符引用、预定义实体与 CSS 反斜杠转义，拒绝自定义实体与非法码点）；校验 `<component>` 包内相对路径以拦截路径穿越并产出 `unsafe_path` 诊断；修复 `GComboBox`/`GProgressBar`/`GSlider` 实例扩展读写丢失、`Property.equals`/`copy` 嵌套与空数组处理、`WriteBuffer(0)`/`ByteBuffer`/`BinaryReader` 边界、`Gear.customEasePath` 与 `RelationType.Size` XML 往返、属性换行/制表符转义及 `WebIO` OPFS 路径归一化。
+- functions：为 Node Sharp 光栅化施加 `limitInputPixels` 上限与 SVG XXE/SSRF 防护（兼容标准 W3C SVG 1.1 图标），插件加载通过 `realpath` 复核边界并新增 `PublishNodeOptions.allowProjectPlugins`；加固代码生成单遍模板渲染、字符串转义及 `packageName`/`classNamePrefix` 与输出文件名校验；重写 `prune`（包级完整引用图与不动点清理）与 `rename`（冲突检查、保留扩展名与命名 `ui://` 引用更新）；修复 `MaxRectsPackerCompat` 单页/边缘 padding/`0×0` 裁剪、字库解析、浏览器校验错误分类及恢复阶段字形覆写与骨架贴图匹配。
+- backend：在 `resolveCanonicalProjectRoot` 之后对规范工程根与 `.fairy` 路径复核 `allowedProjectRoots` 以封堵符号链接沙箱逃逸，拒绝悬空符号链接（`ELOOP`）；修复 `/`、`.`、UNC 与 `\\?\` 路径归一化及包含判断；`saveSession` 在 `save.started` 前完成 `materializeUamProject`，外部 `fileSystem` 导出不再误清 `dirty`；为 Windows 锁进程身份查询增加缓存与陈旧损坏锁恢复，新增独立 `disposeBackendRuntime(runtime)` 以释放全部活跃会话锁，修复事件游标边界与诊断/文档查询冗余深拷贝。
+- cli：拒绝空或纯空白路径与查询参数、非法 `--project-type`/`--packages`（统一返回退出码 `2` 与 `invalid_arguments`）；`publish` 补充 `--no-compressed` 与 `--json` stdout 隔离；`tx` 与 `backend-capabilities` 在 `SIGINT`/`SIGTERM` 时主动释放会话锁并收紧大文件限制与错误码；修复 JSON 模式 stdout 作用域恢复与版本回退读取。
+- mcp：拆分 `tsdown` 构建入口修复直接执行 `packages/mcp/dist/stdio.mjs` 静默退出；`server.close()` 与 stdio 退出信号自动关闭会话并释放锁；收紧 `openfairygui_docs_read` 与 `openfairygui_host_publish` 严格校验、脱敏宿主回调异常并补充 `contractDigest` 元数据；资源模板 URI 安全解码（非法百分号编码返回 `InvalidParams`）并施加 16 MiB 预算；补齐非破坏性/幂等工具注解。
+
+其他：
+
+- 文档与契约：同步随包 `workflow.md`、中英文 `contracts.md`、`cli`/`mcp` README、VitePress 英文侧边栏 `Project Validation` 入口及 11 项评测任务文档（补入 `compound-edit`），修复 `scripts/contracts/` 传输约束克隆与基础选项，重新生成契约与离线文档快照。
+- 开发与 CI：修复 `scripts/repo-doctor.mjs` 在 Windows 直接执行时识别 `pnpm`，`check:fast` 纳入 `contracts:check` 与全部仓库脚本测试，`agent/impact-map.json` 细化 `docs/published-project-restore-limitations.md` 映射，增强 `clean.mjs`/`check-guidance.mjs`/`prepare-release.mjs` 与 `release.yml` dist-tag 重试及 `SHA256SUMS` 发布附件。
+- 构建、依赖与测试：移除 `packages/cli` 死文件 `bin/cli.js` 与未使用的 `jiti` 依赖，将 `core` `image-validation-worker` 拆为纯 ESM 产物，覆盖率配置排除 `packages/core/src/uam/generated/**`，在 `biome.json` 重新启用 `noFallthroughSwitchClause` 并清零全部 lint warning，为五个发布包新增共 19 项回归测试。
+
+### v0.8.0（[发布页](https://github.com/OpenFairyGUI/OpenFairyGUI/releases/tag/v0.8.0)）
+
+保真诊断与协议对齐：UAM 保真失败差异报告与语料度量（公开语料 `full` 占比 4/4 / 100.0%）、预算受控的组件内节点筛选 `queryDisplayNodes`（能力 schema 16，无破坏性变更）、`ImageResource.disableTrim`、工程 XML / 二进制 V1–V7 / 发布与恢复协议对齐，以及单主干发布流水线。
+
+缺陷修复：
+
+- core：工程 XML 写回 `GLoader3D` 时使用与 FairyGUI 桌面编辑器兼容的正式 `<loader3D>` 标签，在读取路径统一归一化标签大小写以兼容 `<loader3D>` 与小写 `<loader3d>`，并同步双语 XML 协议文档。
+- core：为 `MovieClipResource` 的 `atlas` 纹理集模式（`textureSetMode`）以及 `button`、`label`、`comboBox`、`progressBar`、`slider`、`scrollBar` 等组件派生节点的 `fileName` 补充正式 UAM 建模、校验、规范化与读写往返，避免合法工程因未建模属性在保存时被误判为 `uamFidelity: 'unsupported'`。
+- core：对齐 FairyGUI 桌面编辑器工程 XML 读写协议（规范 `"true"`/`"false"` 布尔序列化、`fillAmount` 百分比刻度归一化、图形类型与单值边距简写、根 `<component>` `<relation>` 与 `customExtention`、`<loader>`/`<loader3D>` 的 `group` 属性等），并同步双语 XML 协议文档与契约。
+- core：对齐 FairyGUI V1–V7 运行时二进制包编解码协议（修复包条目、组件子项、行为、Gear、Transition 与 ComboBox 二进制编码漂移），并同步双语二进制格式文档与契约。
+- core、functions、cli：对齐发布、图集、分支与受限恢复协议（按引擎区分旋转图集方向、目录 `folder@atlas` 继承、`duplicatePadding` 边缘像素复制、固定页 `multiPage`/分支共享、独立图集 `atlas_<itemId>` 命名、合并分支别名与骨架依赖覆写导出及路径模板，以及恢复期旋转图集与 `!a.png` alpha 分离重组、`fileExtension` 推导），同步双语发布与恢复文档。
+
+新功能：
+
+- backend、workspace：当会话 `uamFidelity` 为 `'unsupported'` 时，通过会话快照、`readSessionState`（`uamFidelityReport`）以及 `uam_fidelity_unsupported` 保存/物化失败的 `error.fidelityReport` 与 `meta.diagnostics` 返回有界差异报告（含失败原因、路径、行号与摘要）；新增 `pnpm fidelity:measure` 语料保真度量脚本，输出 `full` 占比（公开语料实测 4/4 / 100.0%）与按频次排序的差异清单。
+- backend、mcp：新增有预算上限的组件内节点筛选查询 `queryDisplayNodes`（MCP 工具 `openfairygui_backend_query_display_nodes`），支持按 `kind`、`name`/`nameContains`、`text`/`textContains`、`title`/`titleContains`、`group`、`resourceId`、`url`、`visible`、`locked`、`touchable`、`hasGears`、`hasRelations` 筛选候选节点并返回精确 ID 与关键属性（默认上限 50、最大 200，256 KiB 响应预算，提交仍需精确 `displayNodeId`），同步接入评测编辑宿主并降低 `edit-display-node` 类任务的工具调用次数。能力 schema 版本提升至 16（`BACKEND_CONTRACT_VERSION` 保持 `3.0.0`，无破坏性变更）。
+- core、functions：为 `ImageResource` 新增 `disableTrim` 正式属性及工程 XML、UAM 与图集装箱支持（启用后在 `trimImage=true` 时跳过透明裁边并保留原始尺寸），同步双语文档与生成契约。
+
+其他：
+
+- core、functions：清理 `core` 与 `functions` 中残留的内部 `extras` 瞬态标记与过时代码（移除 `_fontSpriteAlias`、`_fileName` 回退、`_restoreAsLooseImage` 及未使用的内部 `extras` 辅助声明），改用正式属性或模块内部 `WeakSet`，并补充语料保真与 MCP 诊断回归测试。
+- 开发与 CI：Ubuntu / Node 22 在覆盖率门禁下只运行一次完整检查，不再重复运行测试；`check:ci` 通过 `docs:check` 同时检查契约漂移。构建参数只保存在各包 tsdown 配置中，消除已弃用的 `external` 参数和 watch 模式漂移。删除重复的根脚本、MCP 包级测试配置和多余的 `tsx` 声明；AVA 无响应超时为 60s。
+- 开发与 CI：将仓库 CI、指引文档和快速检查默认基准从 `main`/`next` 双分支迁移至单主干 `main`。
+- 开发与 CI：`check:ci` 新增 `--artifacts` 参数以消除 `release.yml` 重复执行 `pack:check`，`publish` 复用统一的 dist-tag 比较脚本并增加发布后 npm dist-tag 核验，新增 `pnpm release:bump` 与双语发布流程文档。
+
+## v0.7.x
+
+### v0.7.1（[发布页](https://github.com/OpenFairyGUI/OpenFairyGUI/releases/tag/v0.7.1)）
+
+缺陷修复：
+
+- workspace、functions、cli：将 Functions 与 CLI 的可选 `sharp` 依赖范围从 `>=0.33.0 <0.35.0` 升级为 `^0.35.5`，并将根目录开发依赖更新至 `^0.35.5`，消除影响 `sharp <=0.35.5-rc.1` 的高危安全通告。修复 [#170](https://github.com/OpenFairyGUI/OpenFairyGUI/issues/170)。
+
+其他：
+
+- 开发与 CI：更新发布工作流，在发布高于现有 `next` 标签的正式版时，同步推进 npm 与 GitHub Packages 的 `next` dist-tag。
+
+### v0.7.0（[发布页](https://github.com/OpenFairyGUI/OpenFairyGUI/releases/tag/v0.7.0)）
+
+Agent 工具：MCP 默认引导/文档工具、base64 结构化二进制输出（传输破坏性变更）、显式宿主发布；CLI 一次性事务、双语治理与 Claude 评测入口。
+
+缺陷修复：
+
+- core、mcp：正式建模编辑器设置字段，使查询结果可通过 MCP 重新提交；事务预检拒绝畸形操作和选择器，诊断不再字符串化调用方值。
+- core：按生成的正式契约逐字段校验事务快照载荷，在应用前拒绝结构不合法的输入。
+- tests：缩小 MCP 设置往返 fixture 并复用已编译校验器；按实际锁释放状态等待空闲文件会话过期，稳定 Windows 回归验证。
+
+- core：二进制封包按所属组件的控制器索引写入 ComboBox 组件实例的 `selectionController` 绑定，不再固定写 `-1`，解码后的绑定在重写和 UAM 往返后得以保留。
+
+- backend：允许 Windows 进程身份探针在有界时间内冷启动；探针不可用时以未验证身份取锁而不是拒绝打开，PID 存活期间保留此类锁。
+
+- core：完整保留 Label 二进制输入设置及 UAM 往返，区分 null 与空字符串；不支持的 XML 转换在写入前拒绝。Label UAM 使用 inputSettings 替代仅含 prompt 的字段。同步冻结依赖锁文件。
+
+- mcp：失败工具调用的文本增加有界错误消息和嵌套诊断码，使不展示结构化错误的客户端能够准确汇报阻塞原因。
+
+- 开发与 CI：强制格式检查，Node 22/24 与 Ubuntu/Windows 测试矩阵覆盖 main/next；测试入口先构建且不在测试中重建共享产物，新增覆盖率门槛。发布构建校验与写权限分离，验证双语日志并复用精确 tarball，文档部署等待对应提交 CI 成功，Actions 固定 SHA。
+
+- core：统一 Button/Label 扩展实例读写，保留 Button 控制器、页面、选中状态和 Label prompt；组件总是按目标字符串表重新编码，资源文件名与排序使用正式属性，源路径仅存于读取上下文。
+- core：收紧属性访问器与 XML 协议表类型，根入口完整重导出 UAM；协议 I/O 提供结构化错误，投影失败返回 `projection_failed` 并保留操作定位，文件存在检查不再吞掉访问错误。
+- cli、functions：未知发布包名返回失败；增加 `--no-plugins`，CLI 工程定位复用 Backend；Node 图像校验、恢复解码与画布限制为 16,777,216 像素。
+
+- core：发布组件 child 列表中的 Group 一律解码为高级 Group，二进制读→写→读不再丢失布局 Group。
+- cli：运行时依赖 core 与 functions，不再在 Backend 的副本之外打包私有副本。
+- workspace、functions、cli：根目录 sharp 仅作为开发依赖；Functions/CLI 的可选 sharp 范围限定为 `>=0.33.0 <0.35.0`。发布包排除 TypeScript 源码副本，CLI 启动器在当前进程导入入口。
+- mcp：按需编译工具契约并缓存，启动与初始化不转换全部 schema；工具发现按需生成并缓存精确 JSON schema，保留 Host 策略和 SDK 动态工具管理。
+- backend：根入口与 `/node` 入口在 ESM、CJS 各自格式内共享运行时与类身份；CJS 公共辅助代码独立分块，根入口不会间接加载 Node 桥接。
+- backend：Node 按文件身份规范化大小写别名后精确比较；浏览器存储显式声明大小写规则，默认采用 OPFS 的区分大小写语义。
+- backend、mcp：空的 `allowedProjectRoots` 列表不允许任何工程；`OPENFAIRYGUI_ALLOWED_PROJECT_ROOTS` 已设置但未列出目录时，stdio 拒绝启动。
+- backend：`project_open_failed` 带 `reason`，区分路径不存在、多个工程文件、非工程文件、符号链接、无法访问和无法读取。
+- backend：原子发布完整 Node 锁元数据，使用操作系统进程创建身份识别 PID 复用，以进程票据串行化并发回收、获取与释放。
+- backend：仅暂存工程文件、设置与资源，保留无关目录且不移动项目根；失败回滚受控条目，提交成功但备份清理失败时返回 `save_backup_retained`。
+- mcp：`validate_session`、`get_project_outline`、`get_events` 的响应上限为 16 MiB；未处理的工具失败连同 requestId 写入 stderr。
+
+新功能：
+
+- backend：`maxSessions` 默认限制 32 个会话；`idleSessionTimeoutMs` 默认 30 分钟后回收干净空闲会话，0 禁用回收，保留脏会话和忙碌会话。能力 schema 版本为 15。
+
+破坏性变更：
+
+- core：`BinaryReader` / `BinaryWriter` 从 `/project-io` 导入；`ReaderContext` 不再公开。移除原始组件切片复用及协议字段的 extras 回退。
+
+- backend：`BackendFileSystem.runProjectWriteTransaction` 需返回 `ProjectWriteTransactionResult`；宿主返回 `{}`，无法删除旧工程副本时在 `retainedBackupPaths` 中列出。
 
 ## v0.6.x
 

@@ -1,19 +1,15 @@
+import { BinaryFormatError } from './errors.js';
+import { COMPONENT_EXTENSION_TYPE_CODES as extTypeCodeMap } from './component-extension-types.js';
 import { ObjectType } from '../constants.js';
 import type { Document } from '../document.js';
 import type { Component } from '../properties/component.js';
 import type { ResourceReferenceEncodingContext } from './component-encoder-shared.js';
 import { parseURL } from '../utils/id-utils.js';
 import { resolveTreeItemIsFolder } from './tree-item-hierarchy.js';
-import type {
-	ComboItemLike,
-	EncoderChildLike,
-	ListItemLike,
-} from './component-encoder-shared.js';
+import type { ComboItemLike, EncoderChildLike, ListItemLike } from './component-encoder-shared.js';
 import {
 	_boolVal,
 	_numVal,
-	_strVal,
-	getChildExtras,
 	getRuntimeChildIndexMap,
 	getRuntimeChildren,
 	remapLocalUiRefsInText,
@@ -28,23 +24,32 @@ const BLEND_MODE_CODE: Readonly<Record<string, number>> = {
 	multiply: 3,
 	screen: 4,
 	erase: 5,
+	mask: 6,
+	below: 7,
+	off: 8,
+	one_oneminussrcalpha: 9,
+	custom1: 10,
+	custom2: 11,
+	custom3: 12,
 };
 
 function colorFilterValues(child: EncoderChildLike): number[] | null {
 	const filter = child.getFilter?.() ?? '';
 	if (filter === '') return null;
 	if (filter !== 'color') {
-		throw new Error(`Display node "${child.getId?.() ?? child.getName?.() ?? ''}" has unsupported filter "${filter}".`);
+		throw new BinaryFormatError(
+			`Display node "${child.getId?.() ?? child.getName?.() ?? ''}" has unsupported filter "${filter}".`,
+		);
 	}
 	const values = (child.getFilterData?.() ?? '').split(',').map((part) => Number(part.trim()));
 	if (values.length !== 4 || values.some((value) => !Number.isFinite(value))) {
-		throw new Error(`Display node "${child.getId?.() ?? child.getName?.() ?? ''}" has invalid color filterData.`);
+		throw new BinaryFormatError(
+			`Display node "${child.getId?.() ?? child.getName?.() ?? ''}" has invalid color filterData.`,
+		);
 	}
 	return values;
 }
-import {
-	_writeRelations,
-} from './component-encoder-behavior.js';
+import { _writeRelations } from './component-encoder-behavior.js';
 import { _writeGear } from './component-encoder-transition-gear.js';
 import type { WriteBuffer } from './write-buffer.js';
 
@@ -59,12 +64,12 @@ const OBJECT_TYPE_MAP: Record<string, number> = {
 	GTextInput: 8,
 	GComponent: 9,
 	GList: 10,
-	GLabel: 11,
-	GButton: 12,
-	GComboBox: 13,
-	GProgressBar: 14,
-	GSlider: 15,
-	GScrollBar: 16,
+	GLabel: extTypeCodeMap.Label!,
+	GButton: extTypeCodeMap.Button!,
+	GComboBox: extTypeCodeMap.ComboBox!,
+	GProgressBar: extTypeCodeMap.ProgressBar!,
+	GSlider: extTypeCodeMap.Slider!,
+	GScrollBar: extTypeCodeMap.ScrollBar!,
 	GTree: 17,
 	GLoader3D: 18,
 };
@@ -73,7 +78,13 @@ function _resolveChildObjectType(child: EncoderChildLike): number {
 	return OBJECT_TYPE_MAP[child.propertyType as string] ?? 2;
 }
 
-export function _writeDisplayList(buf: WriteBuffer, comp: Component, doc: Document, context: ResourceReferenceEncodingContext, version: number): void {
+export function _writeDisplayList(
+	buf: WriteBuffer,
+	comp: Component,
+	doc: Document,
+	context: ResourceReferenceEncodingContext,
+	version: number,
+): void {
 	const children = getRuntimeChildren(comp);
 	const childIndexMap = getRuntimeChildIndexMap(comp);
 	buf.writeInt16(children.length);
@@ -174,9 +185,11 @@ export function _writeDisplayList(buf: WriteBuffer, comp: Component, doc: Docume
 
 		// BlendMode
 		const blendMode = child.getBlendMode?.() ?? 'normal';
-		const blendModeCode = BLEND_MODE_CODE[blendMode];
+		const blendModeCode = BLEND_MODE_CODE[blendMode.toLowerCase()];
 		if (blendModeCode === undefined) {
-			throw new Error(`Display node "${child.getId?.() ?? child.getName?.() ?? ''}" has unsupported blend mode "${blendMode}".`);
+			throw new BinaryFormatError(
+				`Display node "${child.getId?.() ?? child.getName?.() ?? ''}" has unsupported blend mode "${blendMode}".`,
+			);
 		}
 		buf.writeUint8(blendModeCode);
 
@@ -198,20 +211,24 @@ export function _writeDisplayList(buf: WriteBuffer, comp: Component, doc: Docume
 
 		// --- Child Block 2: gears ---
 		const cb2 = buf.pos - childIndexPos;
-		const gears = child.listGears?.() ?? [];
+		const controllers = comp.listControllers();
+		const gears = (child.listGears?.() ?? []).filter((gear) => {
+			const ctrl = gear.getController?.();
+			return !!ctrl && controllers.indexOf(ctrl) >= 0;
+		});
 		buf.writeInt16(gears.length);
 		for (const gear of gears) {
 			const gearStart = buf.pos;
-			buf.writeInt16(0); // placeholder for nextPos
+			buf.writeUint16(0); // placeholder for nextPos
 
 			const gearType = gear.getGearType?.() ?? 0;
 			buf.writeUint8(gearType);
-			_writeGear(buf, gear, gearType, comp, version);
+			_writeGear(buf, gear, gearType, comp, version, context);
 
 			const gearEnd = buf.pos;
 			const saved = buf.pos;
 			buf.pos = gearStart;
-			buf.writeInt16(gearEnd - gearStart - 2);
+			buf.writeUint16(gearEnd - gearStart - 2);
 			buf.pos = saved;
 		}
 
@@ -221,10 +238,16 @@ export function _writeDisplayList(buf: WriteBuffer, comp: Component, doc: Docume
 
 		// --- Child Block 4: page controller (for GComponent/GList children only) ---
 		let cb4 = 0;
-		const isCompOrList = childType === 'GComponent' || childType === 'GList' || childType === 'GTree' ||
-			childType === 'GButton' || childType === 'GLabel' ||
-			childType === 'GComboBox' || childType === 'GProgressBar' ||
-			childType === 'GSlider' || childType === 'GScrollBar';
+		const isCompOrList =
+			childType === 'GComponent' ||
+			childType === 'GList' ||
+			childType === 'GTree' ||
+			childType === 'GButton' ||
+			childType === 'GLabel' ||
+			childType === 'GComboBox' ||
+			childType === 'GProgressBar' ||
+			childType === 'GSlider' ||
+			childType === 'GScrollBar';
 		const isTextInput = childType === 'GTextInput';
 		if (isCompOrList) {
 			cb4 = buf.pos - childIndexPos;
@@ -242,14 +265,17 @@ export function _writeDisplayList(buf: WriteBuffer, comp: Component, doc: Docume
 
 		// --- Child Block 6: afterAdd text/icon (for GTextField, GButton, etc.) ---
 		const cb6 = buf.pos - childIndexPos;
-			_writeChildAfterAdd(buf, child, comp, context, version);
+		_writeChildAfterAdd(buf, child, comp, context, version);
 
 		// --- GList extra blocks ---
-		let cb7 = 0, cb8 = 0, cb9 = 0;
+		let cb7 = 0,
+			cb8 = 0,
+			cb9 = 0;
 		if (isListLike) {
 			// Block 7: scroll pane (when overflow=scroll)
 			const overflow = child.getOverflow?.() ?? 0;
-			if (overflow === 2) { // Scroll
+			if (overflow === 2) {
+				// Scroll
 				cb7 = buf.pos - childIndexPos;
 				_writeScrollPane(buf, child, context);
 			}
@@ -267,11 +293,16 @@ export function _writeDisplayList(buf: WriteBuffer, comp: Component, doc: Docume
 		// Patch child block offsets
 		const childSaved = buf.pos;
 		buf.pos = childOffsetsPos;
-		buf.writeUint16(cb0); buf.writeUint16(cb1); buf.writeUint16(cb2);
-		buf.writeUint16(cb3); buf.writeUint16(cb4); buf.writeUint16(cb5);
+		buf.writeUint16(cb0);
+		buf.writeUint16(cb1);
+		buf.writeUint16(cb2);
+		buf.writeUint16(cb3);
+		buf.writeUint16(cb4);
+		buf.writeUint16(cb5);
 		buf.writeUint16(cb6);
 		if (isListLike) {
-			buf.writeUint16(cb7); buf.writeUint16(cb8);
+			buf.writeUint16(cb7);
+			buf.writeUint16(cb8);
 			if (isTree) buf.writeUint16(cb9);
 		}
 		buf.pos = childSaved;
@@ -286,7 +317,6 @@ export function _writeDisplayList(buf: WriteBuffer, comp: Component, doc: Docume
 
 // ─── Block 3: Component relations ────────────────────────────────────────
 
-
 function resolveFontName(doc: Document, value: string): string {
 	const reference = parseURL(value);
 	if (!reference) return value;
@@ -294,7 +324,13 @@ function resolveFontName(doc: Document, value: string): string {
 	return resource?.propertyType === 'FontResource' && resource.isExternalFont() ? resource.getName() : value;
 }
 
-function _writeChildSpecific(buf: WriteBuffer, child: EncoderChildLike, doc: Document, context: ResourceReferenceEncodingContext, version: number): void {
+function _writeChildSpecific(
+	buf: WriteBuffer,
+	child: EncoderChildLike,
+	doc: Document,
+	context: ResourceReferenceEncodingContext,
+	version: number,
+): void {
 	const type = child.propertyType as string;
 
 	switch (type) {
@@ -318,7 +354,7 @@ function _writeChildSpecific(buf: WriteBuffer, child: EncoderChildLike, doc: Doc
 		case 'GTextField':
 		case 'GRichTextField':
 		case 'GTextInput': {
-			buf.writeS(resolveFontName(doc, child.getFont?.() ?? '') || null);
+			buf.writeS(remapLocalUiUrl(context, resolveFontName(doc, child.getFont?.() ?? '') || null));
 			buf.writeInt16(child.getFontSize?.() ?? 12);
 			buf.writeColor(child.getColor?.() ?? '#000000', false);
 			buf.writeUint8(child.getAlign?.() ?? 0);
@@ -350,7 +386,7 @@ function _writeChildSpecific(buf: WriteBuffer, child: EncoderChildLike, doc: Doc
 				buf.writeBool(false);
 			}
 			// Template vars
-			buf.writeBool(false);
+			buf.writeBool(child.getTemplateVarsEnabled?.() ?? false);
 			if (version >= 3) {
 				buf.writeBool(child.getStrikethrough?.() ?? false);
 				buf.writeFloat32(child.getFaceDilate?.() ?? 0);
@@ -364,17 +400,19 @@ function _writeChildSpecific(buf: WriteBuffer, child: EncoderChildLike, doc: Doc
 			const graphType = child.getGraphType?.() ?? 0;
 			// Editor output keeps a 13-byte default graph payload even when graphType is empty.
 			// The Unity runtime reads the first byte as type=0 and ignores the trailing defaults,
-			// but the payload is still part of the binary layout and must be preserved.
+			// so clamp lineSize to keep the high byte (graphType) strictly 0.
 			if (graphType === 0) {
-				buf.writeInt32(child.getLineSize?.() ?? 1);
-				buf.writeColor(child.getLineColor?.() ?? '#000000ff', true);
-				buf.writeColor(child.getFillColor?.() ?? '#ffffffff', true, 0xFFFFFFFF);
+				const rawLineSize = child.getLineSize?.() ?? 1;
+				const safeLineSize = rawLineSize >= 0 && rawLineSize <= 0x00ffffff ? rawLineSize : 1;
+				buf.writeInt32(safeLineSize);
+				buf.writeColor(child.getLineColor?.() ?? '#ff000000', true);
+				buf.writeColor(child.getFillColor?.() ?? '#ffffffff', true, 0xffffffff);
 				buf.writeBool(false);
 			} else {
 				buf.writeUint8(graphType);
 				buf.writeInt32(child.getLineSize?.() ?? 1);
-				buf.writeColor(child.getLineColor?.() ?? '#000000ff', true);
-				buf.writeColor(child.getFillColor?.() ?? '#ffffffff', true, 0xFFFFFFFF);
+				buf.writeColor(child.getLineColor?.() ?? '#ff000000', true);
+				buf.writeColor(child.getFillColor?.() ?? '#ffffffff', true, 0xffffffff);
 				// Corner radius
 				const corner = child.getCornerRadius?.();
 				if (corner) {
@@ -416,10 +454,11 @@ function _writeChildSpecific(buf: WriteBuffer, child: EncoderChildLike, doc: Doc
 			buf.writeUint8(child.getLayout?.() ?? 0);
 			buf.writeInt32(child.getLineGap?.() ?? 0);
 			buf.writeInt32(child.getColumnGap?.() ?? 0);
-			// v2
-			buf.writeBool(child.getExcludeInvisibles?.() ?? false);
-			buf.writeBool(child.getAutoSizeDisabled?.() ?? false);
-			buf.writeInt16(child.getMainGridIndex?.() ?? -1);
+			if (version >= 2) {
+				buf.writeBool(child.getExcludeInvisibles?.() ?? false);
+				buf.writeBool(child.getAutoSizeDisabled?.() ?? false);
+				buf.writeInt16(child.getMainGridIndex?.() ?? -1);
+			}
 			break;
 
 		case 'GLoader': {
@@ -461,10 +500,11 @@ function _writeChildSpecific(buf: WriteBuffer, child: EncoderChildLike, doc: Doc
 			buf.writeS(child.getSkinName?.() ?? null);
 			buf.writeBool(child.getPlaying?.() ?? true);
 			buf.writeInt32(child.getFrame?.() ?? 0);
-			buf.writeBool(child.getLoop?.() ?? true);
+			buf.writeBool(child.getLoop?.() ?? false);
 			const loader3DColor = child.getColor?.() ?? null;
 			const loader3DColorLower = loader3DColor?.toLowerCase?.() ?? '';
-			const hasLoader3DColor = loader3DColor && loader3DColorLower !== '#ffffff' && loader3DColorLower !== '#ffffffff';
+			const hasLoader3DColor =
+				loader3DColor && loader3DColorLower !== '#ffffff' && loader3DColorLower !== '#ffffffff';
 			buf.writeBool(!!hasLoader3DColor);
 			if (hasLoader3DColor) buf.writeColor(loader3DColor, false);
 			break;
@@ -499,12 +539,12 @@ function _writeChildSpecific(buf: WriteBuffer, child: EncoderChildLike, doc: Doc
 			buf.writeInt16(child.getApexIndex?.() ?? 0); // apexIndex
 			// margin
 			const listMargin = child.getMargin?.();
-			const hasListMargin = !!listMargin && (
-				overflow === 2 ||
-				(Array.isArray(listMargin)
-					? !!(listMargin[0] || listMargin[1] || listMargin[2] || listMargin[3])
-					: !!(listMargin.top || listMargin.bottom || listMargin.left || listMargin.right))
-			);
+			const hasListMargin =
+				!!listMargin &&
+				(overflow === 2 ||
+					(Array.isArray(listMargin)
+						? !!(listMargin[0] || listMargin[1] || listMargin[2] || listMargin[3])
+						: !!(listMargin.top || listMargin.bottom || listMargin.left || listMargin.right)));
 			buf.writeBool(hasListMargin);
 			if (hasListMargin && listMargin) {
 				if (Array.isArray(listMargin)) {
@@ -531,9 +571,10 @@ function _writeChildSpecific(buf: WriteBuffer, child: EncoderChildLike, doc: Doc
 			} else {
 				buf.writeBool(false);
 			}
-			// v2 fields
-			buf.writeBool(child.getScrollItemToViewOnClick?.() ?? true);
-			buf.writeBool(child.getFoldInvisibleItems?.() ?? false);
+			if (version >= 2) {
+				buf.writeBool(child.getScrollItemToViewOnClick?.() ?? true);
+				buf.writeBool(child.getFoldInvisibleItems?.() ?? false);
+			}
 			break;
 		}
 
@@ -547,7 +588,13 @@ function _writeChildSpecific(buf: WriteBuffer, child: EncoderChildLike, doc: Doc
  * Write child afterAdd data (block 6).
  * Must match the runtime's setup_afterAdd binary format exactly.
  */
-function _writeChildAfterAdd(buf: WriteBuffer, child: EncoderChildLike, comp: Component, context: ResourceReferenceEncodingContext, version: number): void {
+function _writeChildAfterAdd(
+	buf: WriteBuffer,
+	child: EncoderChildLike,
+	comp: Component,
+	context: ResourceReferenceEncodingContext,
+	version: number,
+): void {
 	const type = child.propertyType as string;
 
 	switch (type) {
@@ -561,67 +608,10 @@ function _writeChildAfterAdd(buf: WriteBuffer, child: EncoderChildLike, comp: Co
 			);
 			break;
 
-		case 'GButton': {
-			// GButton.setup_afterAdd: block 6
-			buf.writeUint8(12); // EXT_BUTTON
-			buf.writeSEx(child.getTitle?.() ?? null, true); // noCache
-			buf.writeSEx(child.getSelectedTitle?.() ?? null, true); // noCache
-			buf.writeS(remapLocalUiUrl(context, child.getIcon?.() ?? null));
-			buf.writeS(remapLocalUiUrl(context, child.getSelectedIcon?.() ?? null));
-			// titleColor
-			const titleColor = child.getTitleColor?.() ?? null;
-			const hasTitleColor = titleColor && titleColor !== '#000000';
-			buf.writeBool(!!hasTitleColor);
-			if (hasTitleColor) buf.writeColor(titleColor, true);
-			// titleFontSize
-			buf.writeInt32(child.getTitleFontSize?.() ?? 0);
-			// relatedController — resolve name to index
-			const btnExtras = getChildExtras(child);
-			const relCtrlName = btnExtras?.controller ?? null;
-			if (relCtrlName) {
-				const controllers = comp.listControllers();
-				const ctrlIdx = controllers.findIndex((c) => c.getName() === relCtrlName);
-				buf.writeInt16(ctrlIdx >= 0 ? ctrlIdx : -1);
-			} else {
-				buf.writeInt16(-1);
-			}
-			// relatedPageId
-			buf.writeS(btnExtras?.page ?? null);
-			// sound override
-			buf.writeSEx(remapLocalUiUrl(context, _strVal(btnExtras?.sound)) ?? null, false, false);
-			// soundVolume override
-			const btnVolume = btnExtras?.volume;
-			if (btnVolume !== undefined && btnVolume !== null) {
-				buf.writeBool(true);
-				buf.writeFloat32(_numVal(btnVolume, 0) / 100);
-			} else {
-				buf.writeBool(false);
-			}
-			// selected
-			buf.writeBool(child.getSelected?.() ?? _boolVal(btnExtras?.checked, false));
+		case 'GButton':
+		case 'GLabel':
+			_writeExtensionInstanceData(buf, type === 'GButton' ? 'Button' : 'Label', child, comp, context, version);
 			break;
-		}
-
-		case 'GLabel': {
-			// GLabel.setup_afterAdd: block 6
-			buf.writeUint8(11); // EXT_LABEL
-			buf.writeSEx(child.getTitle?.() ?? null, true); // noCache
-			buf.writeS(remapLocalUiUrl(context, child.getIcon?.() ?? null));
-			// titleColor
-			const labelTitleColor = child.getTitleColor?.() ?? null;
-			const hasLabelColor = labelTitleColor && labelTitleColor !== '#000000';
-			buf.writeBool(!!hasLabelColor);
-			if (hasLabelColor) buf.writeColor(labelTitleColor, true);
-			// titleFontSize
-			buf.writeInt32(child.getTitleFontSize?.() ?? 0);
-			// input settings flag
-			buf.writeBool(false);
-			if (version >= 5) {
-				buf.writeS(remapLocalUiUrl(context, child.getSound?.() ?? null));
-				buf.writeFloat32(child.getSoundVolumeScale?.() ?? 1);
-			}
-			break;
-		}
 
 		case 'GComboBox': {
 			// GComboBox.setup_afterAdd: block 6
@@ -632,14 +622,14 @@ function _writeChildAfterAdd(buf: WriteBuffer, child: EncoderChildLike, comp: Co
 			buf.writeInt16(items.length);
 			for (let i = 0; i < items.length; i++) {
 				const itemStart = buf.pos;
-				buf.writeInt16(0); // placeholder
+				buf.writeUint16(0); // placeholder
 				buf.writeSEx(items[i] ?? null, true, false); // noCache, empty≠null
 				buf.writeSEx(values[i] ?? null, false, false); // cache, empty≠null
 				buf.writeS(remapLocalUiUrl(context, icons[i] ?? null));
 				const itemEnd = buf.pos;
 				const saved = buf.pos;
 				buf.pos = itemStart;
-				buf.writeInt16(itemEnd - itemStart - 2);
+				buf.writeUint16(itemEnd - itemStart - 2);
 				buf.pos = saved;
 			}
 			buf.writeSEx(child.getTitle?.() ?? null, true); // noCache
@@ -653,7 +643,13 @@ function _writeChildAfterAdd(buf: WriteBuffer, child: EncoderChildLike, comp: Co
 			// popupDirection
 			buf.writeUint8(child.getPopupDirection?.() ?? 0);
 			// selectionController
-			buf.writeInt16(-1);
+			const directSelectionController = child.getSelectionController?.() ?? '';
+			if (directSelectionController) {
+				const ctrlIdx = comp.listControllers().findIndex((c) => c.getName() === directSelectionController);
+				buf.writeInt16(ctrlIdx >= 0 ? ctrlIdx : -1);
+			} else {
+				buf.writeInt16(-1);
+			}
 			if (version >= 5) {
 				buf.writeS(remapLocalUiUrl(context, child.getSound?.() ?? null));
 				buf.writeFloat32(child.getSoundVolumeScale?.() ?? 1);
@@ -667,8 +663,9 @@ function _writeChildAfterAdd(buf: WriteBuffer, child: EncoderChildLike, comp: Co
 			buf.writeUint8(child.propertyType === 'GSlider' ? 15 : 14); // EXT_SLIDER or EXT_PROGRESS_BAR
 			buf.writeInt32(child.getValue?.() ?? 0);
 			buf.writeInt32(child.getMax?.() ?? 100);
-			// v2: min
-			buf.writeInt32(child.getMin?.() ?? 0);
+			if (version >= 2) {
+				buf.writeInt32(child.getMin?.() ?? 0);
+			}
 			if (version >= 5 && child.propertyType === 'GProgressBar') {
 				buf.writeS(remapLocalUiUrl(context, child.getSound?.() ?? null));
 				buf.writeFloat32(child.getSoundVolumeScale?.() ?? 1);
@@ -681,7 +678,9 @@ function _writeChildAfterAdd(buf: WriteBuffer, child: EncoderChildLike, comp: Co
 			// GList.setup_afterAdd: block 6
 			const selectionController = child.getSelectionController?.() ?? '';
 			if (selectionController) {
-				const ctrlIdx = comp.listControllers().findIndex((controller) => controller.getName() === selectionController);
+				const ctrlIdx = comp
+					.listControllers()
+					.findIndex((controller) => controller.getName() === selectionController);
 				buf.writeInt16(ctrlIdx >= 0 ? ctrlIdx : -1);
 			} else {
 				buf.writeInt16(-1);
@@ -702,11 +701,6 @@ function _writeChildAfterAdd(buf: WriteBuffer, child: EncoderChildLike, comp: Co
 }
 
 // ─── Extension instance data ─────────────────────────────────────────────
-
-const extTypeCodeMap: Record<string, number> = {
-	Label: 11, Button: 12, ComboBox: 13,
-	ProgressBar: 14, Slider: 15, ScrollBar: 16,
-};
 
 function _writeExtensionInstanceData(
 	buf: WriteBuffer,
@@ -754,7 +748,15 @@ function _writeExtensionInstanceData(
 			buf.writeBool(!!labelTitleColor);
 			if (labelTitleColor) buf.writeColor(labelTitleColor, true);
 			buf.writeInt32(child.getInstanceTitleFontSize?.() ?? 0);
-			buf.writeBool(false); // no input settings
+			const input = child.getInstanceLabelInputSettings?.() ?? null;
+			buf.writeBool(input !== null);
+			if (input) {
+				buf.writeSEx(input.promptText, true, false);
+				buf.writeS(input.restrict);
+				buf.writeInt32(input.maxLength);
+				buf.writeInt32(input.keyboardType);
+				buf.writeBool(input.password);
+			}
 			if (version >= 5) {
 				buf.writeS(remapLocalUiUrl(context, child.getInstanceSound?.() ?? null));
 				buf.writeFloat32(child.getInstanceSoundVolumeScale?.() ?? 1);
@@ -768,14 +770,14 @@ function _writeExtensionInstanceData(
 			buf.writeInt16(comboItems.length);
 			for (const item of comboItems) {
 				const itemStart = buf.pos;
-				buf.writeInt16(0); // placeholder
+				buf.writeUint16(0); // placeholder
 				buf.writeSEx(item.title ?? null, true, false); // noCache, empty≠null
 				buf.writeSEx(item.value ?? null, false, false); // cache, empty≠null
 				buf.writeS(remapLocalUiUrl(context, item.icon ?? null));
 				const itemEnd = buf.pos;
 				const saved = buf.pos;
 				buf.pos = itemStart;
-				buf.writeInt16(itemEnd - itemStart - 2);
+				buf.writeUint16(itemEnd - itemStart - 2);
 				buf.pos = saved;
 			}
 			buf.writeSEx(child.getInstanceTitle?.() ?? null, true); // noCache
@@ -785,7 +787,13 @@ function _writeExtensionInstanceData(
 			if (comboTitleColor) buf.writeColor(comboTitleColor, true);
 			buf.writeInt32(child.getInstanceVisibleItemCount?.() ?? 10);
 			buf.writeUint8(child.getInstancePopupDirection?.() ?? 0);
-			buf.writeInt16(-1); // selectionController
+			const selectionController = child.getInstanceSelectionController?.() ?? '';
+			if (selectionController) {
+				const ctrlIdx = comp.listControllers().findIndex((c) => c.getName() === selectionController);
+				buf.writeInt16(ctrlIdx >= 0 ? ctrlIdx : -1);
+			} else {
+				buf.writeInt16(-1);
+			}
 			if (version >= 5) {
 				buf.writeS(remapLocalUiUrl(context, child.getInstanceSound?.() ?? null));
 				buf.writeFloat32(child.getInstanceSoundVolumeScale?.() ?? 1);
@@ -796,7 +804,9 @@ function _writeExtensionInstanceData(
 		case 'Slider':
 			buf.writeInt32(child.getInstanceValue?.() ?? 0);
 			buf.writeInt32(child.getInstanceMax?.() ?? 100);
-			buf.writeInt32(child.getInstanceMin?.() ?? 0);
+			if (version >= 2) {
+				buf.writeInt32(child.getInstanceMin?.() ?? 0);
+			}
 			if (version >= 5 && extType === 'ProgressBar') {
 				buf.writeS(remapLocalUiUrl(context, child.getInstanceSound?.() ?? null));
 				buf.writeFloat32(child.getInstanceSoundVolumeScale?.() ?? 1);
@@ -815,8 +825,9 @@ function _writeScrollPane(buf: WriteBuffer, child: EncoderChildLike, context: Re
 	buf.writeInt32(child.getScrollBarFlags?.() ?? 0); // flags
 	// scrollBar margin
 	const sbMargin = child.getScrollBarMargin?.();
-	buf.writeBool(!!sbMargin);
-	if (sbMargin) {
+	const hasSbMargin = !!sbMargin && !!(sbMargin.top || sbMargin.bottom || sbMargin.left || sbMargin.right);
+	buf.writeBool(hasSbMargin);
+	if (hasSbMargin && sbMargin) {
 		buf.writeInt32(sbMargin.top ?? 0);
 		buf.writeInt32(sbMargin.bottom ?? 0);
 		buf.writeInt32(sbMargin.left ?? 0);
@@ -830,7 +841,12 @@ function _writeScrollPane(buf: WriteBuffer, child: EncoderChildLike, context: Re
 
 // ─── GList items (block 8) ───────────────────────────────────────────────
 
-function _writeListItems(buf: WriteBuffer, child: EncoderChildLike, context: ResourceReferenceEncodingContext, version: number): void {
+function _writeListItems(
+	buf: WriteBuffer,
+	child: EncoderChildLike,
+	context: ResourceReferenceEncodingContext,
+	version: number,
+): void {
 	buf.writeS(remapLocalUiUrl(context, child.getDefaultItem?.() ?? null));
 
 	const isTree = child.propertyType === 'GTree';
@@ -838,7 +854,7 @@ function _writeListItems(buf: WriteBuffer, child: EncoderChildLike, context: Res
 	buf.writeInt16(listItems.length);
 	for (const [index, item] of listItems.entries()) {
 		const itemStart = buf.pos;
-		buf.writeInt16(0); // placeholder
+		buf.writeUint16(0); // placeholder
 		buf.writeS(remapLocalUiUrl(context, item.url ?? null));
 		if (isTree) {
 			buf.writeBool(resolveTreeItemIsFolder(listItems, index));
@@ -865,13 +881,13 @@ function _writeListItems(buf: WriteBuffer, child: EncoderChildLike, context: Res
 		buf.writeInt16(controllerCount);
 		buf.pos = controllerEnd;
 		if (version >= 2) {
-			_writePropertyOverrides(buf, item.propertyOverrides ?? []);
+			_writePropertyOverrides(buf, item.propertyOverrides ?? [], context);
 		}
 
 		const itemEnd = buf.pos;
 		const saved = buf.pos;
 		buf.pos = itemStart;
-		buf.writeInt16(itemEnd - itemStart - 2);
+		buf.writeUint16(itemEnd - itemStart - 2);
 		buf.pos = saved;
 	}
 }
@@ -887,7 +903,7 @@ function _writeChildBlock4Component(
 	buf: WriteBuffer,
 	child: EncoderChildLike,
 	comp: Component,
-	_context: ResourceReferenceEncodingContext,
+	context: ResourceReferenceEncodingContext,
 	version: number,
 ): void {
 	// 1. pageController index
@@ -925,19 +941,26 @@ function _writeChildBlock4Component(
 
 	// 3. Property overrides (§_-55§)
 	if (version >= 2) {
-		_writePropertyOverrides(buf, child.getPropertyOverrides?.() ?? []);
+		_writePropertyOverrides(buf, child.getPropertyOverrides?.() ?? [], context);
 	}
 }
 
 function _writePropertyOverrides(
 	buf: WriteBuffer,
 	overrides: Array<{ target: string; propertyId: number; value: string }>,
+	context: ResourceReferenceEncodingContext,
 ): void {
 	buf.writeInt16(overrides.length);
 	for (const property of overrides) {
 		buf.writeS(property.target);
 		buf.writeInt16(property.propertyId);
-		buf.writeSEx(property.value, true);
+		const remappedValue =
+			property.propertyId === 1
+				? (remapLocalUiUrl(context, property.value) ?? property.value)
+				: property.propertyId === 0
+					? (remapLocalUiRefsInText(context, property.value) ?? property.value)
+					: property.value;
+		buf.writeSEx(remappedValue, true);
 	}
 }
 

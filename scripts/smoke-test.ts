@@ -3,40 +3,67 @@
  * Tests @openfairygui/codegen plus et-fui-codegen templates.
  */
 import {
-    ensureCSharpIdentifier, fnv1a31, normalizeMemberName, normalizeTypeName,
-    renderTemplate, type TemplateContext,
+	ensureCSharpIdentifier,
+	fnv1a31,
+	normalizeMemberName,
+	normalizeTypeName,
+	renderTemplate,
+	type TemplateContext,
 } from '@openfairygui/codegen';
 import {
-    renderComponentBinding, renderPanelEntity, renderPanelSystem,
-    renderPanelId, renderFuiBinder,
+	renderComponentBinding,
+	renderPanelEntity,
+	renderPanelSystem,
+	renderPanelId,
+	renderFuiBinder,
 } from '../plugins/et-fui-codegen/src/templates.js';
 import type { EtCodegenComponent, EtCodegenOutput } from '../plugins/et-fui-codegen/src/model.js';
 
-const SETTINGS = { allowGenCode:true, classNamePrefix:'FUI_', memberNamePrefix:'m_', packageName:'ET.Client', ignoreNoname:true, getMemberByName:true, codePath:'', codeType:'' } as const;
+const SETTINGS = {
+	allowGenCode: true,
+	classNamePrefix: 'FUI_',
+	memberNamePrefix: 'm_',
+	packageName: 'ET.Client',
+	ignoreNoname: true,
+	getMemberByName: true,
+	codePath: '',
+	codeType: '',
+} as const;
 
 let failed = 0;
-function check(cond: boolean, msg: string) { if (!cond) { console.error(`  ❌ ${msg}`); failed++; } else console.log(`  ✓ ${msg}`); }
-function contains(text: string, needle: string, msg: string) { check(text.includes(needle), msg); }
+function check(cond: boolean, msg: string) {
+	if (!cond) {
+		console.error(`  ❌ ${msg}`);
+		failed++;
+	} else console.log(`  ✓ ${msg}`);
+}
+function contains(text: string, needle: string, msg: string) {
+	check(text.includes(needle), msg);
+}
 
 console.log('=== et-fui-codegen Unit Smoke Test (Template-based) ===\n');
 
 // ── 1. engine.ts ──
 console.log('[1/7] engine.ts — template engine');
 {
-    const ctx: TemplateContext = {
-        scalars: { name: 'World', flag: 'true', zero: '0' },
-        loops: {
-            items: [{ label: 'A', value: '1' }, { label: 'B', value: '2' }],
-        },
-    };
-    const tpl = 'Hello $name$\n//$for item in items$\n  $item.label$=$item.value$\n//$endfor$\n//$if flag$\nFLAG_ON\n//$endif$\n//$if zero$\nZERO_ON\n//$endif$';
-    const result = renderTemplate(tpl, ctx);
-    check(result.includes('Hello World'), 'scalar $name$');
-    check(result.includes('  A=1'), 'loop row 0');
-    check(result.includes('  B=2'), 'loop row 1');
-    check(result.includes('FLAG_ON'), '$if$ truthy');
-    check(!result.includes('ZERO_ON'), '$if$ falsy ("0")');
-    check(!result.includes('$'), 'no unresolved tokens');
+	const ctx: TemplateContext = {
+		scalars: { name: 'World', flag: 'true', zero: '0' },
+		loops: {
+			items: [
+				{ label: 'A', value: '1' },
+				{ label: 'B', value: '2' },
+			],
+		},
+	};
+	const tpl =
+		'Hello $name$\n//$for item in items$\n  $item.label$=$item.value$\n//$endfor$\n//$if flag$\nFLAG_ON\n//$endif$\n//$if zero$\nZERO_ON\n//$endif$';
+	const result = renderTemplate(tpl, ctx);
+	check(result.includes('Hello World'), 'scalar $name$');
+	check(result.includes('  A=1'), 'loop row 0');
+	check(result.includes('  B=2'), 'loop row 1');
+	check(result.includes('FLAG_ON'), '$if$ truthy');
+	check(!result.includes('ZERO_ON'), '$if$ falsy ("0")');
+	check(!result.includes('$'), 'no unresolved tokens');
 }
 console.log('  ✅ PASSED');
 
@@ -60,15 +87,24 @@ console.log('  ✅ PASSED (id=%d)', id1);
 // ── 4-7. templates.ts (all async via .tpl files) ──
 console.log('[4/7] templates.ts — component binding');
 const mock: EtCodegenComponent = {
-    bindingClassName:'FUI_LoginPanel', bindingNamespace:'ET.Client.Login', componentId:'abc',
-    componentName:'LoginPanel', componentTypeName:'LoginPanel', fairyGuiBaseType:'GComponent',
-    layer:'Normal',
-    members:[
-        {fieldName:'m_btn_start',index:0,kind:'child',originalName:'btn_start',typeName:'GButton'},
-        {fieldName:'m_c_state',index:0,kind:'controller',originalName:'state',typeName:'Controller'},
-    ],
-    packageId:'p1', packageName:'Login', packageTypeName:'Login',
-    role:'view', url:'ui://p1abc', entityTypeName:'LoginPanel', panelId:101,
+	bindingClassName: 'FUI_LoginPanel',
+	bindingNamespace: 'ET.Client.Login',
+	componentId: 'abc',
+	componentName: 'LoginPanel',
+	componentTypeName: 'LoginPanel',
+	fairyGuiBaseType: 'GComponent',
+	layer: 'Normal',
+	members: [
+		{ fieldName: 'm_btn_start', index: 0, kind: 'child', originalName: 'btn_start', typeName: 'GButton' },
+		{ fieldName: 'm_c_state', index: 0, kind: 'controller', originalName: 'state', typeName: 'Controller' },
+	],
+	packageId: 'p1',
+	packageName: 'Login',
+	packageTypeName: 'Login',
+	role: 'view',
+	url: 'ui://p1abc',
+	entityTypeName: 'LoginPanel',
+	panelId: 101,
 };
 const binding = await renderComponentBinding(mock, SETTINGS);
 contains(binding, 'namespace ET.Client.Login', 'namespace');
@@ -94,8 +130,17 @@ console.log('  ✅ PASSED');
 
 console.log('[6/7] templates.ts — PanelId/Binder');
 const out: EtCodegenOutput = {
-    baseNamespace:'ET.Client', outputDir:'/test',
-    packages:[{ bindingNamespace:'ET.Client.Login', components:[mock], packageId:'p1',packageName:'Login',packageTypeName:'Login' }]
+	baseNamespace: 'ET.Client',
+	outputDir: '/test',
+	packages: [
+		{
+			bindingNamespace: 'ET.Client.Login',
+			components: [mock],
+			packageId: 'p1',
+			packageName: 'Login',
+			packageTypeName: 'Login',
+		},
+	],
 };
 const panelId = await renderPanelId(out);
 contains(panelId, 'LoginPanel = 101', 'panelId');
@@ -108,7 +153,11 @@ console.log('  ✅ PASSED');
 // ── 7. strict mode error ──
 console.log('[7/7] engine.ts — strict mode error');
 let threw = false;
-try { renderTemplate('hello $unknown$', { scalars:{}, loops:{} }, true); } catch { threw = true; }
+try {
+	renderTemplate('hello $unknown$', { scalars: {}, loops: {} }, true);
+} catch {
+	threw = true;
+}
 check(threw, 'unresolved token throws in strict mode');
 console.log('  ✅ PASSED');
 

@@ -11,15 +11,23 @@ import {
 
 export type UamLifecycleOperation = Extract<
 	UamTransactionOperation,
-	{ kind:
-		| 'addBranch' | 'renameBranch' | 'removeBranch'
-		| 'addPackage' | 'renamePackage' | 'removePackage'
-		| 'addComponent' | 'removeComponent' | 'moveComponent' }
+	{
+		kind:
+			| 'addBranch'
+			| 'renameBranch'
+			| 'removeBranch'
+			| 'addPackage'
+			| 'renamePackage'
+			| 'removePackage'
+			| 'addComponent'
+			| 'removeComponent'
+			| 'moveComponent';
+	}
 >;
 
 export type UamDisplayListRewriteOperation = Extract<
 	UamTransactionOperation,
-	{ kind: 'attachDisplayNode' | 'detachDisplayNode' }
+	{ kind: 'attachDisplayNode' | 'detachDisplayNode' | 'moveDisplayNode' }
 >;
 
 export type UamResourceLifecycleOperation = Extract<
@@ -33,48 +41,62 @@ export type UamResourceFolderLifecycleOperation = Extract<
 >;
 
 export function isLifecycleOperation(operation: UamTransactionOperation): operation is UamLifecycleOperation {
-	return operation.kind === 'addBranch'
-		|| operation.kind === 'renameBranch'
-		|| operation.kind === 'removeBranch'
-		|| operation.kind === 'addPackage'
-		|| operation.kind === 'renamePackage'
-		|| operation.kind === 'removePackage'
-		|| operation.kind === 'addComponent'
-		|| operation.kind === 'removeComponent'
-		|| operation.kind === 'moveComponent';
+	return (
+		operation.kind === 'addBranch' ||
+		operation.kind === 'renameBranch' ||
+		operation.kind === 'removeBranch' ||
+		operation.kind === 'addPackage' ||
+		operation.kind === 'renamePackage' ||
+		operation.kind === 'removePackage' ||
+		operation.kind === 'addComponent' ||
+		operation.kind === 'removeComponent' ||
+		operation.kind === 'moveComponent'
+	);
 }
 
-export function isDisplayListRewriteOperation(operation: UamTransactionOperation): operation is UamDisplayListRewriteOperation {
-	return operation.kind === 'attachDisplayNode' || operation.kind === 'detachDisplayNode';
+export function isDisplayListRewriteOperation(
+	operation: UamTransactionOperation,
+): operation is UamDisplayListRewriteOperation {
+	return (
+		operation.kind === 'attachDisplayNode' ||
+		operation.kind === 'detachDisplayNode' ||
+		operation.kind === 'moveDisplayNode'
+	);
 }
 
-export function isResourceLifecycleOperation(operation: UamTransactionOperation): operation is UamResourceLifecycleOperation {
+export function isResourceLifecycleOperation(
+	operation: UamTransactionOperation,
+): operation is UamResourceLifecycleOperation {
 	return operation.kind === 'addResource' || operation.kind === 'removeResource';
 }
 
 export function isResourceFolderLifecycleOperation(
 	operation: UamTransactionOperation,
 ): operation is UamResourceFolderLifecycleOperation {
-	return operation.kind === 'addResourceFolder'
-		|| operation.kind === 'renameResourceFolder'
-		|| operation.kind === 'moveResourceFolder'
-		|| operation.kind === 'removeResourceFolder';
+	return (
+		operation.kind === 'addResourceFolder' ||
+		operation.kind === 'renameResourceFolder' ||
+		operation.kind === 'moveResourceFolder' ||
+		operation.kind === 'removeResourceFolder'
+	);
 }
 
 export function isUamNativeOperation(operation: UamTransactionOperation): boolean {
-	return operation.kind === 'updateProjectSettings'
-		|| operation.kind === 'updatePackageSettings'
-		|| operation.kind === 'setComponentProps'
-		|| operation.kind === 'setDisplayNodeProps'
-		|| operation.kind === 'setResourceFavorite'
-		|| operation.kind === 'setResourceFolderFavorite'
-		|| operation.kind === 'setResourceFolderAtlas'
-		|| operation.kind === 'setResourceExported'
-		|| operation.kind === 'setImageResourceProps'
-		|| isResourceFolderLifecycleOperation(operation)
-		|| isResourceLifecycleOperation(operation)
-		|| isLifecycleOperation(operation)
-		|| isDisplayListRewriteOperation(operation);
+	return (
+		operation.kind === 'updateProjectSettings' ||
+		operation.kind === 'updatePackageSettings' ||
+		operation.kind === 'setComponentProps' ||
+		operation.kind === 'setDisplayNodeProps' ||
+		operation.kind === 'setResourceFavorite' ||
+		operation.kind === 'setResourceFolderFavorite' ||
+		operation.kind === 'setResourceFolderAtlas' ||
+		operation.kind === 'setResourceExported' ||
+		operation.kind === 'setImageResourceProps' ||
+		isResourceFolderLifecycleOperation(operation) ||
+		isResourceLifecycleOperation(operation) ||
+		isLifecycleOperation(operation) ||
+		isDisplayListRewriteOperation(operation)
+	);
 }
 
 export function renamedResourceFileName(previousFileName: string, requestedName: string): string {
@@ -95,6 +117,8 @@ export const GROUPABLE_DISPLAY_NODE_KINDS = new Set<UamDisplayNode['kind']>([
 	'tree',
 	'graph',
 	'group',
+	'loader',
+	'loader3D',
 	'movieClip',
 	'button',
 	'label',
@@ -114,6 +138,8 @@ export const GROUPABLE_DISPLAY_PROPERTY_TYPES = new Set<string>([
 	PropertyType.G_GROUP,
 	PropertyType.G_LIST,
 	PropertyType.G_TREE,
+	PropertyType.G_LOADER,
+	PropertyType.G_LOADER_3D,
 	PropertyType.G_MOVIE_CLIP,
 	PropertyType.G_BUTTON,
 	PropertyType.G_LABEL,
@@ -201,7 +227,12 @@ export function findProjectedResource(
 			}
 			continue;
 		}
-		if (!('selector' in operation) || !('packageId' in operation.selector) || operation.selector.packageId !== selector.packageId) continue;
+		if (
+			!('selector' in operation) ||
+			!('packageId' in operation.selector) ||
+			operation.selector.packageId !== selector.packageId
+		)
+			continue;
 		if ('resourceId' in operation.selector && operation.selector.resourceId === selector.resourceId) {
 			if (operation.kind === 'removeResource') resource = null;
 			if (operation.kind === 'replaceResourceBytes' && resource && resource.kind !== 'component') {
@@ -241,7 +272,6 @@ export function findDisplayNodeSpecWithPath(project: UamProject, selector: UamDi
 	};
 }
 
-
 export function asTransactionError(
 	error: unknown,
 	defaults: {
@@ -277,13 +307,9 @@ export function selectorDetails(selector: Record<string, unknown> | undefined): 
 	return selector;
 }
 
-
 export type UamAttachableDisplayNode = Extract<UamTransactionOperation, { kind: 'attachDisplayNode' }>['node'];
 
-export function withDefaultOwnPackageRef(
-	packageId: string,
-	node: UamAttachableDisplayNode,
-): UamAttachableDisplayNode {
+export function withDefaultOwnPackageRef(packageId: string, node: UamAttachableDisplayNode): UamAttachableDisplayNode {
 	if ((node.kind === 'image' || node.kind === 'component') && !node.resource.packageId) {
 		return {
 			...node,

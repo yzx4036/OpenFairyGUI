@@ -3,7 +3,19 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { getFixturePath } from '@openfairygui/test-utils';
-import { Document, type GLoader, type GComponent, type GTextField, liftDocumentToUamProject, materializeUamProject, PropertyType } from '../src/index.js';
+import {
+	Document,
+	GearType,
+	type GLoader,
+	type GComponent,
+	type GTextField,
+	liftDocumentToUamProject,
+	materializeUamProject,
+	PropertyType,
+	RelationType,
+	TransitionActionType,
+} from '../src/index.js';
+import { ByteBuffer } from '../src/io/byte-buffer.js';
 import { NodeIO } from '../src/node.js';
 import { normalizeUamProject, validateUamProject } from '../src/uam/index.js';
 
@@ -17,9 +29,14 @@ test('component-derived page controllers survive binary decoding and UAM round t
 	const controller = doc.createController('state');
 	controller.addPage(doc.createControllerPage('First').setId('0'));
 	host.addController(controller);
-	const children = [doc.createGButton('button'), doc.createGLabel('label'),
-		doc.createGComboBox('combo'), doc.createGProgressBar('progress'),
-		doc.createGSlider('slider'), doc.createGScrollBar('scroll')];
+	const children = [
+		doc.createGButton('button'),
+		doc.createGLabel('label'),
+		doc.createGComboBox('combo'),
+		doc.createGProgressBar('progress'),
+		doc.createGSlider('slider'),
+		doc.createGScrollBar('scroll'),
+	];
 	for (const [index, child] of children.entries()) {
 		host.addChild(child.setId(`n${index}`).setPageController('state'));
 	}
@@ -53,14 +70,7 @@ test('component-derived page controllers survive binary decoding and UAM round t
 	t.true(validateUamProject(project).some((issue) => issue.path.endsWith('.pageController')));
 });
 
-const BASICS_FUI = getFixturePath(
-	'FairyGUI-unity',
-	'Assets',
-	'Examples',
-	'Resources',
-	'UI',
-	'Basics_fui.bytes',
-);
+const BASICS_FUI = getFixturePath('FairyGUI-unity', 'Assets', 'Examples', 'Resources', 'UI', 'Basics_fui.bytes');
 
 test('binary encoding context is per-call and standalone writes preserve source IDs and binary file metadata', async (t) => {
 	const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'ofgui-binary-context-'));
@@ -74,36 +84,79 @@ test('binary encoding context is per-call and standalone writes preserve source 
 	variant.addChild(doc.createGComponent('instance').setId('n1').setSrc('variant'));
 	variant.addChild(doc.createGTextField('text').setId('n2').setText('[img]ui://ctxpkg01variant[/img]'));
 	const resource = doc.createMiscResource('data').setId('data').setFile('source.dat');
-	resource.setExtras({ _publishedFile: 'original.dat', sourceNote: 'retained' });
+	resource.setPublishedFile('original.dat').setExtras({ sourceNote: 'retained' });
 	pkg.addResource(main).addResource(variant).addResource(resource);
 	const io = new NodeIO();
 	const selectedPath = path.join(directory, 'selected.bytes');
-	await io.writeBinary(doc, selectedPath, { packageContext: {
-		publishedResourceIds: new Set(['variant', 'data']),
-		effectiveResourceIds: new Map([['variant', 'base']]),
-		publishedFiles: new Map([['data', 'selected.dat']]),
-		includeBranches: false,
-	} });
+	await io.writeBinary(doc, selectedPath, {
+		packageContext: {
+			publishedResourceIds: new Set(['variant', 'data']),
+			effectiveResourceIds: new Map([['variant', 'base']]),
+			publishedFiles: new Map([['data', 'selected.dat']]),
+			includeBranches: false,
+		},
+	});
 	const selected = (await io.readBinary(selectedPath)).getRoot().listPackages()[0]!;
-	t.deepEqual(selected.listResources().map((item) => item.getId()).sort(), ['base', 'data']);
+	t.deepEqual(
+		selected
+			.listResources()
+			.map((item) => item.getId())
+			.sort(),
+		['base', 'data'],
+	);
 	t.deepEqual(selected.listBranchNames(), []);
 	const selectedComponent = selected.listComponents()[0]!;
 	t.is(selectedComponent.getWidth(), 200);
 	const children = selectedComponent.listChildren();
 	t.is(children.find((child): child is GLoader => child.propertyType === 'GLoader')?.getUrl(), 'ui://ctxpkg01base');
 	t.is(children.find((child): child is GComponent => child.propertyType === 'GComponent')?.getSrc(), 'base');
-	t.is(children.find((child): child is GTextField => child.propertyType === 'GTextField')?.getText(), '[img]ui://ctxpkg01base[/img]');
+	t.is(
+		children.find((child): child is GTextField => child.propertyType === 'GTextField')?.getText(),
+		'[img]ui://ctxpkg01base[/img]',
+	);
 	t.is(readPackageItems(await fs.readFile(selectedPath)).find((item) => item.id === 'data')?.file, 'selected.dat');
 
 	const standalonePath = path.join(directory, 'standalone.bytes');
 	await io.writeBinary(doc, standalonePath);
 	const standalone = (await io.readBinary(standalonePath)).getRoot().listPackages()[0]!;
-	t.deepEqual(standalone.listResources().map((item) => item.getId()).sort(), ['base', 'data', 'variant']);
+	t.deepEqual(
+		standalone
+			.listResources()
+			.map((item) => item.getId())
+			.sort(),
+		['base', 'data', 'variant'],
+	);
 	t.deepEqual(standalone.listBranchNames(), ['mobile']);
 	t.is(readPackageItems(await fs.readFile(standalonePath)).find((item) => item.id === 'data')?.file, 'original.dat');
-	t.deepEqual(resource.getExtras(), { _publishedFile: 'original.dat', sourceNote: 'retained' });
+	t.deepEqual(resource.getExtras(), { sourceNote: 'retained' });
 	t.deepEqual(pkg.getExtras(), {});
 	t.deepEqual(variant.getExtras(), {});
+});
+
+test('missing optional sprite block does not interpret trailing bytes as sprite records', async (t) => {
+	const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'ofgui-missing-sprites-'));
+	t.teardown(() => fs.rm(directory, { recursive: true, force: true }));
+	const doc = new Document();
+	const pkg = doc.createPackage('Sparse').setId('sparse01');
+	pkg.addResource(doc.createComponent('Panel').setId('panel'));
+	const target = path.join(directory, 'Sparse.bytes');
+	const io = new NodeIO();
+	await io.writeBinary(doc, target);
+	const bytes = await fs.readFile(target);
+	const cursor = { pos: 9 };
+	readUtfString(bytes, cursor);
+	readUtfString(bytes, cursor);
+	const table = cursor.pos + 20;
+	t.is(bytes[table + 1], 0);
+	const spriteOffset = bytes.readInt32BE(table + 2 + 2 * 4);
+	bytes.writeUInt16BE(0xffff, table + spriteOffset);
+	bytes.writeInt32BE(0, table + 2 + 2 * 4);
+	await fs.writeFile(target, bytes);
+	const result = await io.readBinary(target);
+	t.is(result.getRoot().listPackages()[0]?.listComponents()[0]?.getName(), 'Panel');
+	bytes.writeUInt32BE(0, 0);
+	await fs.writeFile(target, bytes);
+	await t.throwsAsync(io.readBinary(target), { code: 'binary_format_error' });
 });
 
 test('truncated binary views reject identically regardless of bytes beyond the view', async (t) => {
@@ -282,7 +335,11 @@ function readSpriteEntries(bytes: Uint8Array): Array<{
 	return sprites;
 }
 
-function readComponentChildState(bytes: Uint8Array, componentId: string, childId: string): {
+function readComponentChildState(
+	bytes: Uint8Array,
+	componentId: string,
+	childId: string,
+): {
 	anchor: boolean;
 	flip: number;
 } | null {
@@ -362,11 +419,7 @@ function readComponentChildState(bytes: Uint8Array, componentId: string, childId
 		const childStart = childPos;
 		const childEnd = childPos + childLen;
 
-		const childView = new DataView(
-			rawComponentData.buffer,
-			rawComponentData.byteOffset + childStart,
-			childLen,
-		);
+		const childView = new DataView(rawComponentData.buffer, rawComponentData.byteOffset + childStart, childLen);
 		const childBlock0Offset = childView.getInt16(2, false); // block 0 offset in child table
 		const childBlock5Offset = childView.getInt16(2 + 2 * 5, false); // block 5 offset
 
@@ -413,7 +466,11 @@ function readComponentChildState(bytes: Uint8Array, componentId: string, childId
 	return null;
 }
 
-function readLoader3DChildState(bytes: Uint8Array, componentId: string, childId: string): {
+function readLoader3DChildState(
+	bytes: Uint8Array,
+	componentId: string,
+	childId: string,
+): {
 	objectType: number;
 	url: string | null;
 	align: number;
@@ -503,11 +560,7 @@ function readLoader3DChildState(bytes: Uint8Array, componentId: string, childId:
 		const childStart = childPos;
 		const childEnd = childPos + childLen;
 
-		const childView = new DataView(
-			rawComponentData.buffer,
-			rawComponentData.byteOffset + childStart,
-			childLen,
-		);
+		const childView = new DataView(rawComponentData.buffer, rawComponentData.byteOffset + childStart, childLen);
 
 		let childStatePos = childView.getInt16(2, false);
 		const objectType = childView.getUint8(childStatePos++);
@@ -523,7 +576,7 @@ function readLoader3DChildState(bytes: Uint8Array, componentId: string, childId:
 		const block5Offset = childView.getInt16(2 + 2 * 5, false);
 		let block5Pos = block5Offset;
 		const urlIndex = childView.getUint16(block5Pos, false);
-		const url = urlIndex >= strings.length ? null : strings[urlIndex] ?? null;
+		const url = urlIndex >= strings.length ? null : (strings[urlIndex] ?? null);
 		block5Pos += 2;
 		const align = childView.getUint8(block5Pos++);
 		const vAlign = childView.getUint8(block5Pos++);
@@ -531,10 +584,10 @@ function readLoader3DChildState(bytes: Uint8Array, componentId: string, childId:
 		const shrinkOnly = childView.getUint8(block5Pos++) !== 0;
 		const autoSize = childView.getUint8(block5Pos++) !== 0;
 		const animationNameIndex = childView.getUint16(block5Pos, false);
-		const animationName = animationNameIndex >= strings.length ? null : strings[animationNameIndex] ?? null;
+		const animationName = animationNameIndex >= strings.length ? null : (strings[animationNameIndex] ?? null);
 		block5Pos += 2;
 		const skinNameIndex = childView.getUint16(block5Pos, false);
-		const skinName = skinNameIndex >= strings.length ? null : strings[skinNameIndex] ?? null;
+		const skinName = skinNameIndex >= strings.length ? null : (strings[skinNameIndex] ?? null);
 		block5Pos += 2;
 		const playing = childView.getUint8(block5Pos++) !== 0;
 		const frame = childView.getInt32(block5Pos, false);
@@ -550,13 +603,31 @@ function readLoader3DChildState(bytes: Uint8Array, componentId: string, childId:
 			color = `#${r}${g}${b}${a}`.toUpperCase();
 		}
 
-		return { objectType, url, align, vAlign, fill, shrinkOnly, autoSize, animationName, skinName, playing, frame, loop, color };
+		return {
+			objectType,
+			url,
+			align,
+			vAlign,
+			fill,
+			shrinkOnly,
+			autoSize,
+			animationName,
+			skinName,
+			playing,
+			frame,
+			loop,
+			color,
+		};
 	}
 
 	return null;
 }
 
-function readTreeChildState(bytes: Uint8Array, componentId: string, childId: string): {
+function readTreeChildState(
+	bytes: Uint8Array,
+	componentId: string,
+	childId: string,
+): {
 	objectType: number;
 	segmentCount: number;
 	items: Array<{ isFolder: boolean; level: number; title: string | null }>;
@@ -819,11 +890,7 @@ test('binary round-trip: resource count is preserved', async (t) => {
 		const pkg1 = doc.getRoot().listPackages()[0];
 		const pkg2 = doc2.getRoot().listPackages()[0];
 
-		t.is(
-			pkg2.listResources().length,
-			pkg1.listResources().length,
-			'same resource count after round-trip',
-		);
+		t.is(pkg2.listResources().length, pkg1.listResources().length, 'same resource count after round-trip');
 	} finally {
 		await fs.rm(tmpDir, { recursive: true, force: true });
 	}
@@ -843,18 +910,103 @@ test('binary round-trip: sprite atlas mapping is preserved', async (t) => {
 		const pkg1 = doc.getRoot().listPackages()[0];
 		const pkg2 = doc2.getRoot().listPackages()[0];
 
-		const sprites1 = (pkg1.getExtras() as any)?.sprites ?? [];
-		const sprites2 = (pkg2.getExtras() as any)?.sprites ?? [];
-		t.is(sprites2.length, sprites1.length, 'same sprite count after round-trip');
-
-		if (sprites1.length > 0) {
-			t.is(sprites2[0].itemId, sprites1[0].itemId, 'first sprite itemId matches');
-			t.is(sprites2[0].atlasId, sprites1[0].atlasId, 'first sprite atlasId matches');
-		}
+		const sprites1 = pkg1
+			.listAtlases()
+			.flatMap((atlas) =>
+				atlas
+					.listSprites()
+					.map((sprite) => [
+						atlas.getIndex(),
+						sprite.getItemId(),
+						sprite.getRectX(),
+						sprite.getRectY(),
+						sprite.getRectWidth(),
+						sprite.getRectHeight(),
+						sprite.getRotated(),
+					]),
+			);
+		const sprites2 = pkg2
+			.listAtlases()
+			.flatMap((atlas) =>
+				atlas
+					.listSprites()
+					.map((sprite) => [
+						atlas.getIndex(),
+						sprite.getItemId(),
+						sprite.getRectX(),
+						sprite.getRectY(),
+						sprite.getRectWidth(),
+						sprite.getRectHeight(),
+						sprite.getRotated(),
+					]),
+			);
+		t.deepEqual(sprites2, sprites1);
 	} finally {
 		await fs.rm(tmpDir, { recursive: true, force: true });
 	}
 });
+
+const TRANSITION_FUI = getFixturePath(
+	'FairyGUI-unity',
+	'Assets',
+	'Examples',
+	'Resources',
+	'UI',
+	'Transition_fui.bytes',
+);
+
+function componentChildSemantics(doc: Document): Record<string, unknown[]> {
+	const result: Record<string, unknown[]> = {};
+	for (const resource of doc.getRoot().listPackages()[0]!.listResources()) {
+		if (resource.propertyType !== PropertyType.COMPONENT) continue;
+		const component = resource as ReturnType<Document['createComponent']>;
+		result[component.getName()] = [
+			component.listChildren().map((child) => {
+				const typed = child as typeof child & {
+					getText?(): string;
+					getAdvanced?(): boolean;
+					getGroup?(): string;
+				};
+				return [
+					child.propertyType,
+					child.getId(),
+					child.getName(),
+					typed.getText?.(),
+					typed.getAdvanced?.(),
+					typed.getGroup?.(),
+				];
+			}),
+			component.listControllers().map((controller) => controller.getName()),
+		];
+	}
+	return result;
+}
+
+for (const [label, fixture] of [
+	['Basics', BASICS_FUI],
+	['Transition', TRANSITION_FUI],
+] as const) {
+	test(`binary round-trip: ${label} component children, groups and controllers keep their semantics`, async (t) => {
+		const io = new NodeIO();
+		const doc = await io.readBinary(fixture);
+		const before = componentChildSemantics(doc);
+		const groups = Object.values(before)
+			.flatMap(([children]) => children as unknown[][])
+			.filter((child) => child[0] === 'GGroup');
+		t.true(groups.length > 0, 'fixture contains published groups');
+		t.true(
+			groups.every((child) => child[4] === true),
+			'published groups decode as advanced groups',
+		);
+
+		const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'openfairygui-bw-'));
+		t.teardown(() => fs.rm(tmpDir, { recursive: true, force: true }));
+		const outPath = path.join(tmpDir, 'semantic_fui.bytes');
+		await io.writeBinary(doc, outPath);
+
+		t.deepEqual(componentChildSemantics(await io.readBinary(outPath)), before);
+	});
+}
 
 test('binary round-trip: compressed output works', async (t) => {
 	const io = new NodeIO();
@@ -874,11 +1026,7 @@ test('binary round-trip: compressed output works', async (t) => {
 		const pkg2 = doc2.getRoot().listPackages()[0];
 
 		t.is(pkg2.getId(), pkg1.getId(), 'package ID preserved with compression');
-		t.is(
-			pkg2.listResources().length,
-			pkg1.listResources().length,
-			'resource count preserved with compression',
-		);
+		t.is(pkg2.listResources().length, pkg1.listResources().length, 'resource count preserved with compression');
 	} finally {
 		await fs.rm(tmpDir, { recursive: true, force: true });
 	}
@@ -976,7 +1124,8 @@ test('binary writer: controller home-page metadata round-trips through the contr
 		['branch-state', 'branch', ''],
 		['variable-state', 'variable', 'theme'],
 	] as const) {
-		const controller = doc.createController(name)
+		const controller = doc
+			.createController(name)
 			.setAutoRadioGroupDepth(name === 'specific-state')
 			.setHomePageType(homePageType)
 			.setHomePage(homePage);
@@ -991,7 +1140,10 @@ test('binary writer: controller home-page metadata round-trips through the contr
 	const outPath = path.join(tmpDir, 'controller_metadata.bytes');
 	try {
 		await io.writeBinary(doc, outPath);
-		const decoded = (await io.readBinary(outPath)).getRoot().getPackage('ControllerPkg')?.getComponent('ControllerHost');
+		const decoded = (await io.readBinary(outPath))
+			.getRoot()
+			.getPackage('ControllerPkg')
+			?.getComponent('ControllerHost');
 		t.truthy(decoded);
 		const controllers = new Map(decoded?.listControllers().map((controller) => [controller.getName(), controller]));
 		t.is(controllers.get('default-state')?.getHomePageType(), 'default');
@@ -1069,7 +1221,10 @@ test('binary writer: movie clip frames round-trip as formal properties', async (
 	try {
 		await io.writeBinary(doc, outPath);
 		const doc2 = await io.readBinary(outPath);
-		const pkg2 = doc2.getRoot().listPackages().find((item) => item.getId() === 'moviepkg1');
+		const pkg2 = doc2
+			.getRoot()
+			.listPackages()
+			.find((item) => item.getId() === 'moviepkg1');
 		t.truthy(pkg2, 'movie clip package exists after round-trip');
 		const movieClip2 = pkg2?.listResources().find((item) => item.propertyType === 'MovieClipResource');
 		t.truthy(movieClip2, 'movie clip resource exists after round-trip');
@@ -1107,8 +1262,7 @@ test('binary writer: font glyphs round-trip as formal properties', async (t) => 
 	pkg.setId('fontpkg1');
 
 	const font = doc.createFontResource('BattleFont');
-	font
-		.setId('font001')
+	font.setId('font001')
 		.setTtf(true)
 		.setTint(true)
 		.setAutoScale(false)
@@ -1159,7 +1313,10 @@ test('binary writer: font glyphs round-trip as formal properties', async (t) => 
 	try {
 		await io.writeBinary(doc, outPath);
 		const doc2 = await io.readBinary(outPath);
-		const pkg2 = doc2.getRoot().listPackages().find((item) => item.getId() === 'fontpkg1');
+		const pkg2 = doc2
+			.getRoot()
+			.listPackages()
+			.find((item) => item.getId() === 'fontpkg1');
 		t.truthy(pkg2, 'font package exists after round-trip');
 		const font2 = pkg2?.listResources().find((item) => item.propertyType === 'FontResource');
 		t.truthy(font2, 'font resource exists after round-trip');
@@ -1187,9 +1344,45 @@ test('binary writer: font glyphs round-trip as formal properties', async (t) => 
 				channel: glyph.getChannel(),
 			})),
 			[
-				{ charId: 65, char: 'A', img: 'glyph_a', x: 1, y: 2, xOffset: 3, yOffset: 4, width: 20, height: 21, advance: 22, channel: 1 },
-				{ charId: 66, char: 'B', img: '', x: 5, y: 6, xOffset: 7, yOffset: 8, width: 23, height: 24, advance: 25, channel: 15 },
-				{ charId: 36753, char: '辑', img: 'glyph_c', x: 0, y: 0, xOffset: 0, yOffset: 0, width: 0, height: 0, advance: 26, channel: 0 },
+				{
+					charId: 65,
+					char: 'A',
+					img: 'glyph_a',
+					x: 1,
+					y: 2,
+					xOffset: 3,
+					yOffset: 4,
+					width: 20,
+					height: 21,
+					advance: 22,
+					channel: 1,
+				},
+				{
+					charId: 66,
+					char: 'B',
+					img: '',
+					x: 5,
+					y: 6,
+					xOffset: 7,
+					yOffset: 8,
+					width: 23,
+					height: 24,
+					advance: 25,
+					channel: 15,
+				},
+				{
+					charId: 36753,
+					char: '辑',
+					img: 'glyph_c',
+					x: 0,
+					y: 0,
+					xOffset: 0,
+					yOffset: 0,
+					width: 0,
+					height: 0,
+					advance: 26,
+					channel: 0,
+				},
 			],
 		);
 	} finally {
@@ -1247,7 +1440,13 @@ test('binary writer: misc/swf/spine/dragonbones resources round-trip as formal p
 		const items = readPackageItems(new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength));
 		t.deepEqual(
 			items
-				.filter((item) => item.id === 'misc001' || item.id === 'swf001' || item.id === 'spine001' || item.id === 'dragon001')
+				.filter(
+					(item) =>
+						item.id === 'misc001' ||
+						item.id === 'swf001' ||
+						item.id === 'spine001' ||
+						item.id === 'dragon001',
+				)
 				.sort((a, b) => (a.id ?? '').localeCompare(b.id ?? ''))
 				.map((item) => ({ type: item.type, id: item.id, file: item.file })),
 			[
@@ -1299,37 +1498,19 @@ test('binary writer: branch metadata round-trips as package-level branches and i
 	pkg.setId('branch001');
 
 	const mainComponent = doc.createComponent('Main');
-	mainComponent
-		.setId('mainComp')
-		.setPath('/')
-		.setExported(true)
-		.setSize(200, 120)
-		.setBranchItemIds(['devComp']);
+	mainComponent.setId('mainComp').setPath('/').setExported(true).setSize(200, 120).setBranchItemIds(['devComp']);
 	pkg.addResource(mainComponent);
 
 	const mainImage = doc.createImageResource('face.png');
-	mainImage
-		.setId('mainFace')
-		.setPath('/')
-		.setExported(true)
-		.setBranchItemIds(['devFace']);
+	mainImage.setId('mainFace').setPath('/').setExported(true).setBranchItemIds(['devFace']);
 	pkg.addResource(mainImage);
 
 	const devImage = doc.createImageResource('face.png');
-	devImage
-		.setId('devFace')
-		.setPath('/')
-		.setExported(true)
-		.setBranch('dev');
+	devImage.setId('devFace').setPath('/').setExported(true).setBranch('dev');
 	pkg.addResource(devImage);
 
 	const devComponent = doc.createComponent('Main');
-	devComponent
-		.setId('devComp')
-		.setPath('/')
-		.setExported(true)
-		.setSize(320, 180)
-		.setBranch('dev');
+	devComponent.setId('devComp').setPath('/').setExported(true).setSize(320, 180).setBranch('dev');
 	pkg.addResource(devComponent);
 
 	const io = new NodeIO();
@@ -1371,12 +1552,7 @@ test('binary writer: each package owns its branch item id order', async (t) => {
 	const doc = new Document();
 	doc.getRoot().setBranches(['desktop', 'mobile']);
 
-	const addPackage = (
-		name: string,
-		id: string,
-		branchNames: string[],
-		branchItemIds: string[],
-	) => {
+	const addPackage = (name: string, id: string, branchNames: string[], branchItemIds: string[]) => {
 		const pkg = doc.createPackage(name).setId(id).setBranchNames(branchNames);
 		pkg.addResource(doc.createImageResource('icon.png').setId(`${id}Main`).setBranchItemIds(branchItemIds));
 		for (const [index, branchName] of branchNames.entries()) {
@@ -1401,7 +1577,13 @@ test('binary writer: each package owns its branch item id order', async (t) => {
 			const roundTripped = await io.readBinary(outPath);
 			const pkg = roundTripped.getRoot().listPackages()[0]!;
 			t.deepEqual(pkg.listBranchNames(), [...expectedNames]);
-			t.deepEqual(pkg.listResources().find((resource) => !resource.getBranch?.())?.getBranchItemIds?.(), [...expectedIds]);
+			t.deepEqual(
+				pkg
+					.listResources()
+					.find((resource) => !resource.getBranch?.())
+					?.getBranchItemIds?.(),
+				[...expectedIds],
+			);
 		}
 	} finally {
 		await fs.rm(tmpDir, { recursive: true, force: true });
@@ -1464,22 +1646,24 @@ test('binary writer: image tile-grid and component property overrides round-trip
 	const component = doc.createComponent('Host');
 	component.setId('host01').setSize(100, 100);
 	const instance = doc.createGComponent('instance');
-	instance.setId('instance').setPropertyOverrides([
-		{ target: 'icon', propertyId: 1, value: 'ui://protocol01/panel01' },
-	]);
+	instance
+		.setId('instance')
+		.setPropertyOverrides([{ target: 'icon', propertyId: 1, value: 'ui://protocol01/panel01' }]);
 	component.addChild(instance);
 	const list = doc.createGList('list');
-	list.setId('list').setListItems([{
-		title: 'Item',
-		icon: null,
-		url: null,
-		name: null,
-		selectedTitle: null,
-		selectedIcon: null,
-		level: 0,
-		isFolder: null,
-		propertyOverrides: [{ target: 'label', propertyId: 0, value: 'Overridden' }],
-	}]);
+	list.setId('list').setListItems([
+		{
+			title: 'Item',
+			icon: null,
+			url: null,
+			name: null,
+			selectedTitle: null,
+			selectedIcon: null,
+			level: 0,
+			isFolder: null,
+			propertyOverrides: [{ target: 'label', propertyId: 0, value: 'Overridden' }],
+		},
+	]);
 	component.addChild(list);
 	pkg.addResource(component);
 
@@ -1491,7 +1675,9 @@ test('binary writer: image tile-grid and component property overrides round-trip
 		const roundTripped = await io.readBinary(outPath);
 		const decodedPackage = roundTripped.getRoot().getPackage('ProtocolPkg')!;
 		const decodedImage = decodedPackage.listResources().find((resource) => resource.getId() === 'panel01') as any;
-		const decodedComponent = decodedPackage.listResources().find((resource) => resource.getId() === 'host01') as any;
+		const decodedComponent = decodedPackage
+			.listResources()
+			.find((resource) => resource.getId() === 'host01') as any;
 		const decodedInstance = decodedComponent.listChildren().find((child: any) => child.getId() === 'instance');
 		const decodedList = decodedComponent.listChildren().find((child: any) => child.getId() === 'list');
 
@@ -1521,10 +1707,20 @@ test('binary writer: publish-clear flags remove runtime-only initial content', a
 	loader.setId('loader').setUrl('ui://clearpkg1/image01').setClearOnPublish(true).setShowErrorSign(true);
 	component.addChild(loader);
 	const list = doc.createGList('list');
-	list.setId('list').setAutoClearItems(true).setListItems([{
-		title: 'secret', selectedTitle: null, icon: null, selectedIcon: null, url: null,
-		name: null, level: 0, isFolder: null,
-	}]);
+	list.setId('list')
+		.setAutoClearItems(true)
+		.setListItems([
+			{
+				title: 'secret',
+				selectedTitle: null,
+				icon: null,
+				selectedIcon: null,
+				url: null,
+				name: null,
+				level: 0,
+				isFolder: null,
+			},
+		]);
 	component.addChild(list);
 	const combo = doc.createGComponent('combo');
 	combo
@@ -1626,10 +1822,26 @@ test('binary writer: sprite originalSize is only emitted for rotated, trimmed, o
 		const byId = new Map(sprites.map((sprite) => [sprite.itemId, sprite]));
 
 		t.is(byId.get('plain01')?.extra, null, 'plain untrimmed sprite omits originalSize payload');
-		t.deepEqual(byId.get('rot01')?.extra, { ox: 0, oy: 0, ow: 40, oh: 20 }, 'rotated sprite keeps originalSize payload');
-		t.deepEqual(byId.get('zero01')?.extra, { ox: 0, oy: 0, ow: 66, oh: 44 }, 'zero-sized package sprite keeps originalSize payload');
-		t.deepEqual(byId.get('edge01')?.extra, { ox: 0, oy: 0, ow: 20, oh: 20 }, 'right/bottom-only trim keeps originalSize payload');
-		t.is(byId.get('plain01_0')?.extra, null, 'generated rotated frame sprite omits originalSize payload without trim offsets');
+		t.deepEqual(
+			byId.get('rot01')?.extra,
+			{ ox: 0, oy: 0, ow: 40, oh: 20 },
+			'rotated sprite keeps originalSize payload',
+		);
+		t.deepEqual(
+			byId.get('zero01')?.extra,
+			{ ox: 0, oy: 0, ow: 66, oh: 44 },
+			'zero-sized package sprite keeps originalSize payload',
+		);
+		t.deepEqual(
+			byId.get('edge01')?.extra,
+			{ ox: 0, oy: 0, ow: 20, oh: 20 },
+			'right/bottom-only trim keeps originalSize payload',
+		);
+		t.is(
+			byId.get('plain01_0')?.extra,
+			null,
+			'generated rotated frame sprite omits originalSize payload without trim offsets',
+		);
 	} finally {
 		await fs.rm(tmpDir, { recursive: true, force: true });
 	}
@@ -1686,11 +1898,7 @@ test('binary writer: image and sound resource names keep dotted resource bases o
 	pkg.addResource(imageRes);
 
 	const soundRes = doc.createSoundResource('voice.wav');
-	soundRes
-		.setId('snd001')
-		.setPath('/sound/')
-		.setFile('voice.wav.mp3')
-		.setExported(true);
+	soundRes.setId('snd001').setPath('/sound/').setFile('voice.wav.mp3').setExported(true);
 	pkg.addResource(soundRes);
 
 	const io = new NodeIO();
@@ -1706,14 +1914,22 @@ test('binary writer: image and sound resource names keep dotted resource bases o
 		const roundTripImage = roundTripPkg?.getResourceById('img001') as ReturnType<Document['createImageResource']>;
 		t.truthy(roundTripImage, 'round-tripped image exists');
 		t.is(roundTripImage.getName(), 'hero.png', 'binary item name keeps the dotted resource base');
-		t.is(roundTripImage.getFileName(), 'hero.png.png', 'binary image restore always appends png to the resource name');
+		t.is(
+			roundTripImage.getFileName(),
+			'hero.png.png',
+			'binary image restore always appends png to the resource name',
+		);
 
 		const roundTripSound = roundTripPkg?.getResourceById('snd001') as ReturnType<Document['createSoundResource']>;
 		t.truthy(roundTripSound, 'round-tripped sound exists');
 		t.is(roundTripSound.getName(), 'voice.wav', 'binary item name keeps the dotted sound resource base');
-		t.is(roundTripSound.getFile(), 'voice.wav.mp3', 'binary sound restore appends the published sound suffix to the resource name');
 		t.is(
-			(roundTripSound.getExtras() as Record<string, unknown>)._publishedFile,
+			roundTripSound.getFile(),
+			'voice.wav.mp3',
+			'binary sound restore appends the published sound suffix to the resource name',
+		);
+		t.is(
+			roundTripSound.getPublishedFile(),
 			'snd001.mp3',
 			'binary sound restore still tracks the published file name for source lookup',
 		);
@@ -1916,15 +2132,18 @@ test('binary writer: tree lists use tree object type and persist hierarchy metad
 			.find((child) => child.getId() === 'treechild01') as ReturnType<Document['createGTree']>;
 		t.truthy(decodedTree, 'tree child survives binary round-trip');
 		t.is(decodedTree.getClickToExpand(), 2);
-		t.deepEqual(decodedTree.getListItems().map((item) => ({
-			title: item.title,
-			level: item.level,
-			isFolder: item.isFolder,
-		})), [
-			{ title: 'Folder 1', level: 0, isFolder: true },
-			{ title: 'Leaf 1', level: 1, isFolder: false },
-			{ title: 'Trailing leaf', level: 0, isFolder: false },
-		]);
+		t.deepEqual(
+			decodedTree.getListItems().map((item) => ({
+				title: item.title,
+				level: item.level,
+				isFolder: item.isFolder,
+			})),
+			[
+				{ title: 'Folder 1', level: 0, isFolder: true },
+				{ title: 'Leaf 1', level: 1, isFolder: false },
+				{ title: 'Trailing leaf', level: 0, isFolder: false },
+			],
+		);
 	} finally {
 		await fs.rm(tmpDir, { recursive: true, force: true });
 	}
@@ -2067,7 +2286,7 @@ test('binary writer: component top-level fields round-trip into formal propertie
 		t.is(decodedScroll?.getHzScrollBarRes(), 'ui://comppkg1/hbar');
 		t.is(decodedScroll?.getHeaderRes(), 'ui://comppkg1/header');
 		t.is(decodedScroll?.getFooterRes(), 'ui://comppkg1/footer');
-		t.truthy((decodedScroll?.getExtras() as Record<string, unknown> | undefined)?._rawBinary, '_rawBinary is still retained for write-back');
+		t.falsy(decodedScroll?.getExtras()._rawBinary, 'raw component bytes are not retained');
 
 		const decodedButton = roundTripPkg?.getComponent('ButtonHost');
 		t.truthy(decodedButton, 'button component is decoded');
@@ -2077,7 +2296,7 @@ test('binary writer: component top-level fields round-trip into formal propertie
 		t.is(decodedButton?.getSoundVolumeScale(), 0.5);
 		t.is(decodedButton?.getDownEffect(), 1);
 		t.true(Math.abs((decodedButton?.getDownEffectValue() ?? 0) - 0.65) < 1e-6);
-		t.truthy((decodedButton?.getExtras() as Record<string, unknown> | undefined)?._rawBinary, '_rawBinary is retained for extended components');
+		t.falsy(decodedButton?.getExtras()._rawBinary, 'raw component bytes are not retained');
 	} finally {
 		await fs.rm(tmpDir, { recursive: true, force: true });
 	}
@@ -2093,13 +2312,7 @@ test('binary writer: component child blocks round-trip into formal child propert
 	comp.setSize(640, 360);
 
 	const group = doc.createGGroup('group');
-	group
-		.setId('group01')
-		.setXY(12, 18)
-		.setAdvanced(true)
-		.setLayout(1)
-		.setLineGap(6)
-		.setColumnGap(8);
+	group.setId('group01').setXY(12, 18).setAdvanced(true).setLayout(1).setLineGap(6).setColumnGap(8);
 	comp.addChild(group);
 
 	const image = doc.createGImage('hero');
@@ -2343,19 +2556,22 @@ test('binary writer: built-in component instances preserve desktop overlay prope
 		.setInstanceSoundVolumeScale(0.35);
 	host.addChild(buttonInstance);
 
-	const labelInstance = doc.createGComponent('labelInstance')
+	const labelInstance = doc
+		.createGComponent('labelInstance')
 		.setId('n1')
 		.setInstanceExtType('Label')
 		.setInstanceSound('ui://soundpkgclick001')
 		.setInstanceSoundVolumeScale(0.45);
-	const comboInstance = doc.createGComponent('comboInstance')
+	const comboInstance = doc
+		.createGComponent('comboInstance')
 		.setId('n2')
 		.setInstanceExtType('ComboBox')
 		.setInstanceTitleColor('#336699')
 		.setInstancePopupDirection(2)
 		.setInstanceSound('ui://soundpkgclick001')
 		.setInstanceSoundVolumeScale(0.55);
-	const progressInstance = doc.createGComponent('progressInstance')
+	const progressInstance = doc
+		.createGComponent('progressInstance')
 		.setId('n3')
 		.setInstanceExtType('ProgressBar')
 		.setInstanceValue(25)
@@ -2363,10 +2579,7 @@ test('binary writer: built-in component instances preserve desktop overlay prope
 		.setInstanceMin(5)
 		.setInstanceSound('ui://soundpkgclick001')
 		.setInstanceSoundVolumeScale(0.65);
-	const directCombo = doc.createGComboBox('directCombo')
-		.setId('n4')
-		.setTitleColor('#884422')
-		.setPopupDirection(1);
+	const directCombo = doc.createGComboBox('directCombo').setId('n4').setTitleColor('#884422').setPopupDirection(1);
 	host.addChild(labelInstance);
 	host.addChild(comboInstance);
 	host.addChild(progressInstance);
@@ -2382,7 +2595,9 @@ test('binary writer: built-in component instances preserve desktop overlay prope
 
 		const roundTripped = await io.readBinary(outPath);
 		const decodedHost = roundTripped.getRoot().getPackage('SoundPkg')?.getComponent('Host');
-		const decodedButton = decodedHost?.listChildren().find((child) => child.getId() === 'n0') as ReturnType<Document['createGComponent']>;
+		const decodedButton = decodedHost?.listChildren().find((child) => child.getId() === 'n0') as ReturnType<
+			Document['createGComponent']
+		>;
 		t.truthy(decodedButton, 'button component instance is decoded');
 		t.is(decodedButton.getInstanceExtType(), 'Button');
 		t.is(decodedButton.getInstanceSound(), 'ui://soundpkgclick001');
@@ -2391,26 +2606,96 @@ test('binary writer: built-in component instances preserve desktop overlay prope
 			'instance sound volume is decoded from the extension block',
 		);
 
-		const decodedLabel = decodedHost?.listChildren().find((child) => child.getId() === 'n1') as ReturnType<Document['createGComponent']>;
+		const decodedLabel = decodedHost?.listChildren().find((child) => child.getId() === 'n1') as ReturnType<
+			Document['createGComponent']
+		>;
 		t.is(decodedLabel.getInstanceSound(), 'ui://soundpkgclick001');
 		t.true(Math.abs(decodedLabel.getInstanceSoundVolumeScale() - 0.45) < 1e-6);
 
-		const decodedCombo = decodedHost?.listChildren().find((child) => child.getId() === 'n2') as ReturnType<Document['createGComponent']>;
+		const decodedCombo = decodedHost?.listChildren().find((child) => child.getId() === 'n2') as ReturnType<
+			Document['createGComponent']
+		>;
 		t.is(decodedCombo.getInstanceTitleColor(), '#336699');
 		t.is(decodedCombo.getInstancePopupDirection(), 2);
 		t.is(decodedCombo.getInstanceSound(), 'ui://soundpkgclick001');
 		t.true(Math.abs(decodedCombo.getInstanceSoundVolumeScale() - 0.55) < 1e-6);
 
-		const decodedProgress = decodedHost?.listChildren().find((child) => child.getId() === 'n3') as ReturnType<Document['createGComponent']>;
+		const decodedProgress = decodedHost?.listChildren().find((child) => child.getId() === 'n3') as ReturnType<
+			Document['createGComponent']
+		>;
 		t.is(decodedProgress.getInstanceValue(), 25);
 		t.is(decodedProgress.getInstanceMax(), 50);
 		t.is(decodedProgress.getInstanceMin(), 5);
 		t.is(decodedProgress.getInstanceSound(), 'ui://soundpkgclick001');
 		t.true(Math.abs(decodedProgress.getInstanceSoundVolumeScale() - 0.65) < 1e-6);
 
-		const decodedDirectCombo = decodedHost?.listChildren().find((child) => child.getId() === 'n4') as ReturnType<Document['createGComboBox']>;
+		const decodedDirectCombo = decodedHost?.listChildren().find((child) => child.getId() === 'n4') as ReturnType<
+			Document['createGComboBox']
+		>;
 		t.is(decodedDirectCombo.getTitleColor(), '#884422');
 		t.is(decodedDirectCombo.getPopupDirection(), 1);
+	} finally {
+		await fs.rm(tmpDir, { recursive: true, force: true });
+	}
+});
+
+test('binary writer: ComboBox instance selectionController survives decode, rewrite and UAM round trips', async (t) => {
+	const doc = new Document();
+	const pkg = doc.createPackage('ComboPkg').setId('combopkg');
+	pkg.addResource(doc.createComponent('ComboDefinition').setId('comboDef').setExtensionType('ComboBox'));
+
+	const host = doc.createComponent('Host').setId('host001').setSize(320, 200);
+	for (const name of ['other', 'choice']) {
+		const controller = doc.createController(name);
+		controller.addPage(doc.createControllerPage('First').setId('0'));
+		controller.addPage(doc.createControllerPage('Second').setId('1'));
+		host.addController(controller);
+	}
+	for (const [id, selectionController] of [
+		['n0', 'choice'],
+		['n1', 'other'],
+		['n2', ''],
+		['n3', 'missing'],
+	] as const) {
+		host.addChild(
+			doc
+				.createGComponent(id)
+				.setId(id)
+				.setSrc('comboDef')
+				.setInstanceExtType('ComboBox')
+				.setInstanceSelectionController(selectionController),
+		);
+	}
+	pkg.addResource(host);
+
+	// The runtime reads an int16 index into the parent's controllers, with -1 for none.
+	const expected = { n0: 'choice', n1: 'other', n2: '', n3: '' };
+	const readBindings = (document: Document) =>
+		Object.fromEntries(
+			document
+				.getRoot()
+				.getPackage('ComboPkg')!
+				.getComponent('Host')!
+				.listChildren()
+				.map((child) => [child.getId(), (child as GComponent).getInstanceSelectionController()]),
+		);
+
+	const io = new NodeIO();
+	const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'openfairygui-combo-selection-'));
+	try {
+		const roundTrip = async (source: Document, fileName: string) => {
+			const outPath = path.join(tmpDir, fileName);
+			await io.writeBinary(source, outPath);
+			return io.readBinary(outPath);
+		};
+		const decoded = await roundTrip(doc, 'authored.fui');
+		t.deepEqual(readBindings(decoded), expected, 'authored bindings encode as controller indexes');
+
+		const rewritten = await roundTrip(decoded, 'rewritten.fui');
+		t.deepEqual(readBindings(rewritten), expected, 'a no-edit rewrite keeps the decoded bindings');
+
+		const bridged = await roundTrip(materializeUamProject(liftDocumentToUamProject(rewritten)), 'bridged.fui');
+		t.deepEqual(readBindings(bridged), expected, 'bindings survive the UAM bridge before re-encoding');
 	} finally {
 		await fs.rm(tmpDir, { recursive: true, force: true });
 	}
@@ -2435,8 +2720,7 @@ test('binary writer: list and tree child blocks round-trip into formal list prop
 	comp.addController(ctrl);
 
 	const list = doc.createGList('mainList');
-	list
-		.setId('list01')
+	list.setId('list01')
 		.setCustomData('list-custom')
 		.setSrc('ui://listpkg/list')
 		.setLayout(4)
@@ -2490,8 +2774,7 @@ test('binary writer: list and tree child blocks round-trip into formal list prop
 	comp.addChild(list);
 
 	const tree = doc.createGTree('tree');
-	tree
-		.setId('tree01')
+	tree.setId('tree01')
 		.setCustomData('tree-custom')
 		.setSrc('ui://listpkg/tree')
 		.setLayout(0)
@@ -2546,7 +2829,9 @@ test('binary writer: list and tree child blocks round-trip into formal list prop
 		const decodedComp = roundTripped.getRoot().getPackage('ListPkg')?.getComponent('ListHost');
 		t.truthy(decodedComp, 'round-tripped component exists');
 
-		const decodedList = decodedComp?.listChildren().find((child) => child.getId() === 'list01') as ReturnType<Document['createGList']>;
+		const decodedList = decodedComp?.listChildren().find((child) => child.getId() === 'list01') as ReturnType<
+			Document['createGList']
+		>;
 		t.truthy(decodedList, 'list child exists');
 		t.is(decodedList.getCustomData(), 'list-custom');
 		t.is(decodedList.getLayout(), 4);
@@ -2598,7 +2883,9 @@ test('binary writer: list and tree child blocks round-trip into formal list prop
 			},
 		]);
 
-		const decodedTree = decodedComp?.listChildren().find((child) => child.getId() === 'tree01') as ReturnType<Document['createGTree']>;
+		const decodedTree = decodedComp?.listChildren().find((child) => child.getId() === 'tree01') as ReturnType<
+			Document['createGTree']
+		>;
 		t.truthy(decodedTree, 'tree child exists');
 		t.is(decodedTree.getCustomData(), 'tree-custom');
 		t.is(decodedTree.getDefaultItem(), 'ui://listpkg/treeItem');
@@ -2663,9 +2950,16 @@ test('binary writer: relations retain their targets when ordinary groups are omi
 			const outPath = path.join(tmpDir, `group-${groupIndex}.fui`);
 			await io.writeBinary(doc, outPath);
 			const decoded = (await io.readBinary(outPath)).getRoot().getPackage('Relations')!.getComponent('Host')!;
-			t.deepEqual(decoded.listChildren().map((child) => child.getId()), ['a', 'b', 'c']);
+			t.deepEqual(
+				decoded.listChildren().map((child) => child.getId()),
+				['a', 'b', 'c'],
+			);
 			t.deepEqual(decoded.getRelations(), relations, `root relations with group at ${groupIndex}`);
-			t.deepEqual(decoded.listChildren()[0].getRelations(), relations.slice(1), `child relations with group at ${groupIndex}`);
+			t.deepEqual(
+				decoded.listChildren()[0].getRelations(),
+				relations.slice(1),
+				`child relations with group at ${groupIndex}`,
+			);
 		}
 	} finally {
 		await fs.rm(tmpDir, { recursive: true, force: true });
@@ -2682,12 +2976,27 @@ test('binary writer: transition and size gear zeros survive while omitted values
 	const controller = doc.createController('state');
 	for (const id of ['zero', 'omitted', 'empty']) controller.addPage(doc.createControllerPage(id).setId(id));
 	comp.addController(controller);
-	child.addGear(doc.createGear('size')
-		.setGearType(2).setController(controller).setPages('zero,omitted,empty')
-		.setValues('10,20,0,0|10,20|10,20,,').setDefaultValue('30,40,0,0'));
+	child.addGear(
+		doc
+			.createGear('size')
+			.setGearType(2)
+			.setController(controller)
+			.setPages('zero,omitted,empty')
+			.setValues('10,20,0,0|10,20|10,20,,')
+			.setDefaultValue('30,40,0,0'),
+	);
 	const transition = doc.createTransition('main');
-	transition.addItem(doc.createTransitionItem('scale').setLabel('scale').setActionType(2)
-		.setTargetId('shape').setTween(true).setDuration(1).setStartValue(['0', '0']).setEndValue([]));
+	transition.addItem(
+		doc
+			.createTransitionItem('scale')
+			.setLabel('scale')
+			.setActionType(2)
+			.setTargetId('shape')
+			.setTween(true)
+			.setDuration(1)
+			.setStartValue(['0', '0'])
+			.setEndValue([]),
+	);
 	for (const [name, type, value] of [
 		['silent', 9, ['ui://zeropkg1sound', '0']],
 		['defaultSound', 9, ['ui://zeropkg1sound']],
@@ -2696,7 +3005,13 @@ test('binary writer: transition and size gear zeros survive while omitted values
 		['defaultPlay', 10, ['nested']],
 		['emptyPlay', 10, ['nested', '']],
 	] as const) {
-		transition.addItem(doc.createTransitionItem(name).setLabel(name).setActionType(type).setStartValue([...value]));
+		transition.addItem(
+			doc
+				.createTransitionItem(name)
+				.setLabel(name)
+				.setActionType(type)
+				.setStartValue([...value]),
+		);
 	}
 	comp.addTransition(transition);
 	comp.addTransition(doc.createTransition('nested'));
@@ -2707,15 +3022,18 @@ test('binary writer: transition and size gear zeros survive while omitted values
 		await io.writeBinary(doc, outPath);
 		const decoded = (await io.readBinary(outPath)).getRoot().getPackage('ZeroValues')!.getComponent('Host')!;
 		const items = decoded.listTransitions()[0].listItems();
-		t.deepEqual(items.map((item) => [item.getLabel(), item.getStartValue()]), [
-			['scale', ['0', '0']],
-			['silent', ['ui://zeropkg1sound', '0']],
-			['defaultSound', ['ui://zeropkg1sound', '100']],
-			['emptySound', ['ui://zeropkg1sound', '100']],
-			['stop', ['nested', '0']],
-			['defaultPlay', ['nested', '1']],
-			['emptyPlay', ['nested', '1']],
-		]);
+		t.deepEqual(
+			items.map((item) => [item.getLabel(), item.getStartValue()]),
+			[
+				['scale', ['0', '0']],
+				['silent', ['ui://zeropkg1sound', '0']],
+				['defaultSound', ['ui://zeropkg1sound', '100']],
+				['emptySound', ['ui://zeropkg1sound', '100']],
+				['stop', ['nested', '0']],
+				['defaultPlay', ['nested', '1']],
+				['emptyPlay', ['nested', '1']],
+			],
+		);
 		t.deepEqual(items[0].getEndValue(), ['1', '1']);
 		const gear = decoded.listChildren()[0].listGears()[0];
 		t.is(gear.getValues(), '10,20,0,0|10,20,1,1|10,20,1,1');
@@ -2731,13 +3049,10 @@ test('binary writer: component structured objects round-trip into formal models'
 	pkg.setId('structpkg');
 
 	const comp = doc.createComponent('StructuredHost');
-	comp
-		.setId('structured01')
-		.setSize(400, 240);
+	comp.setId('structured01').setSize(400, 240);
 
 	const state = doc.createController('state');
-	state
-		.setAutoRadioGroupDepth(true);
+	state.setAutoRadioGroupDepth(true);
 
 	const pageIdle = doc.createControllerPage('Idle');
 	pageIdle.setId('p_idle');
@@ -2769,11 +3084,7 @@ test('binary writer: component structured objects round-trip into formal models'
 	comp.addController(state);
 
 	const bg = doc.createGImage('bg');
-	bg
-		.setId('bg01')
-		.setSrc('ui://structpkg/bg')
-		.setXY(20, 30)
-		.setSize(160, 90);
+	bg.setId('bg01').setSrc('ui://structpkg/bg').setXY(20, 30).setSize(160, 90);
 	comp.addChild(bg);
 
 	const title = doc.createGTextField('title');
@@ -2790,8 +3101,7 @@ test('binary writer: component structured objects round-trip into formal models'
 	bg.addRelation({ target: 'title01', type: 14, usePercent: true });
 
 	const gear = doc.createGear('bgXY');
-	gear
-		.setGearType(1)
+	gear.setGearType(1)
 		.setController(state)
 		.setPages('p_idle,p_active')
 		.setValues('10,20,0.1,0.2|30,40,0.3,0.4')
@@ -2804,14 +3114,10 @@ test('binary writer: component structured objects round-trip into formal models'
 	bg.addGear(gear);
 
 	const transition = doc.createTransition('appear');
-	transition
-		.setAutoPlay(true)
-		.setAutoPlayTimes(2)
-		.setAutoPlayDelay(0.25);
+	transition.setAutoPlay(true).setAutoPlayTimes(2).setAutoPlayDelay(0.25);
 
 	const move = doc.createTransitionItem('move');
-	move
-		.setActionType(0)
+	move.setActionType(0)
 		.setTime(12)
 		.setTargetId('bg01')
 		.setLabel('start')
@@ -2827,11 +3133,7 @@ test('binary writer: component structured objects round-trip into formal models'
 	transition.addItem(move);
 
 	const sound = doc.createTransitionItem('sound');
-	sound
-		.setActionType(9)
-		.setTime(6)
-		.setTween(false)
-		.setStartValue(['ui://structpkg/click', '80']);
+	sound.setActionType(9).setTime(6).setTween(false).setStartValue(['ui://structpkg/click', '80']);
 	transition.addItem(sound);
 	comp.addTransition(transition);
 
@@ -2914,7 +3216,9 @@ test('binary writer: component structured objects round-trip into formal models'
 		t.true(decodedGear.getTween());
 		t.is(decodedGear.getEaseType(), 6);
 		t.true(decodedGear.getPositionsInPercent());
-		const decodedTitle = decoded?.listChildren().find((child) => child.getId() === 'title01') as ReturnType<Document['createGTextField']>;
+		const decodedTitle = decoded?.listChildren().find((child) => child.getId() === 'title01') as ReturnType<
+			Document['createGTextField']
+		>;
 		t.is(decodedTitle.getFaceDilate(), 0.125);
 		t.is(decodedTitle.getOutlineSoftness(), 0.375);
 		t.is(decodedTitle.getUnderlaySoftness(), 0.625);
@@ -2959,4 +3263,522 @@ test('binary writer: component structured objects round-trip into formal models'
 	} finally {
 		await fs.rm(tmpDir, { recursive: true, force: true });
 	}
+});
+
+test('binary protocol regressions: GearXY positionsInPercent precedes customEase (Unity GearBase wire order)', async (t) => {
+	const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'ofgui-bin-b1-'));
+	t.teardown(() => fs.rm(dir, { recursive: true, force: true }));
+
+	const doc = new Document();
+	const pkg = doc.createPackage('B1Pkg').setId('pkgb1');
+	const comp = doc.createComponent('Host').setId('cmpb1').setSize(200, 200);
+	const ctrl = doc.createController('state');
+	ctrl.addPage(doc.createControllerPage('p0').setId('0'));
+	ctrl.addPage(doc.createControllerPage('p1').setId('1'));
+	comp.addController(ctrl);
+
+	const target = doc.createGGraph('box').setId('n0').setGraphType(1).setSize(40, 40);
+	const gear = doc
+		.createGear('xy')
+		.setGearType(GearType.XY)
+		.setController(ctrl)
+		.setPages('0,1')
+		.setValues('10,20,0.25,0.5|30,40,0.75,0.25')
+		.setDefaultValue('0,0,0,0')
+		.setPositionsInPercent(true)
+		.setTween(true)
+		.setEaseType(31)
+		.setTweenDuration(0.4)
+		.setTweenDelay(0.1)
+		.setCustomEasePath('0,0.25,0.75');
+	target.addGear(gear);
+	comp.addChild(target);
+	pkg.addResource(comp);
+
+	const outPath = path.join(dir, 'B1Pkg.bytes');
+	const io = new NodeIO();
+	await io.writeBinary(doc, outPath, { compressed: false, version: 7 });
+
+	// Inspect raw wire bytes directly to guarantee Unity GearBase.Setup order:
+	// tween header -> v>=2 positionsInPercent + ext floats -> v>=4 customEase path.
+	const rawFile = await fs.readFile(outPath);
+	const pkgBuf = new ByteBuffer(rawFile.buffer, rawFile.byteOffset, rawFile.byteLength);
+	pkgBuf.pos = 4; // skip FGUI magic
+	pkgBuf.version = pkgBuf.getInt32();
+	pkgBuf.readBool(); // compressed
+	pkgBuf.readUTFString(); // pkgId
+	pkgBuf.readUTFString(); // pkgName
+	pkgBuf.skip(20);
+	const pkgIndexPos = pkgBuf.pos;
+	t.true(pkgBuf.seek(pkgIndexPos, 4));
+	const strCnt = pkgBuf.getInt32();
+	const stringTable: string[] = [];
+	for (let i = 0; i < strCnt; i++) stringTable.push(pkgBuf.readUTFString());
+	pkgBuf.stringTable = stringTable;
+
+	t.true(pkgBuf.seek(pkgIndexPos, 1));
+	const itemCnt = pkgBuf.getUint16();
+	t.is(itemCnt, 1);
+	pkgBuf.getInt32(); // nextPos
+	pkgBuf.readByte(); // itemType (Component)
+	pkgBuf.readS();
+	pkgBuf.readS();
+	pkgBuf.readS();
+	pkgBuf.readS();
+	pkgBuf.readBool();
+	pkgBuf.getInt32();
+	pkgBuf.getInt32();
+	pkgBuf.readByte(); // extType
+	const compBuf = pkgBuf.readBuffer();
+	t.true(compBuf.seek(0, 2));
+	t.is(compBuf.getInt16(), 1);
+	const childLen = compBuf.getInt16();
+	const childBuf = compBuf.readBuffer(childLen);
+	t.true(childBuf.seek(0, 2));
+	t.is(childBuf.getInt16(), 1);
+	childBuf.getUint16(); // gear chunkSize
+	t.is(childBuf.getUint8(), GearType.XY);
+	t.is(childBuf.getInt16(), 0); // controller 0
+	const pageCnt = childBuf.getInt16();
+	t.is(pageCnt, 2);
+	for (let i = 0; i < pageCnt; i++) {
+		childBuf.readS();
+		childBuf.getInt32();
+		childBuf.getInt32();
+	}
+	t.true(childBuf.readBool()); // hasDefault
+	childBuf.getInt32();
+	childBuf.getInt32();
+	t.true(childBuf.readBool()); // hasTween
+	t.is(childBuf.getUint8(), 31); // EaseType.Custom
+	childBuf.getFloat32(); // duration
+	childBuf.getFloat32(); // delay
+	// CRITICAL: next byte MUST be positionsInPercent (bool=true), NOT customEase int32 pointCount!
+	t.true(childBuf.readBool(), 'v>=2 positionsInPercent immediately follows tween footer');
+	for (let i = 0; i < pageCnt; i++) {
+		childBuf.readS();
+		childBuf.getFloat32();
+		childBuf.getFloat32();
+	}
+	t.true(childBuf.readBool(), 'positionsInPercent hasDefault');
+	childBuf.getFloat32();
+	childBuf.getFloat32();
+	// Now v>=4 customEase path follows!
+	t.is(childBuf.getInt32(), 1, 'v>=4 customEase pointCount appears AFTER positionsInPercent');
+	t.is(childBuf.getUint8(), 0);
+	t.is(childBuf.getFloat32(), 0.25);
+	t.is(childBuf.getFloat32(), 0.75);
+
+	// And verify round-trip decode recovers both fields cleanly
+	const decoded = (await io.readBinary(outPath)).getRoot().getPackage('B1Pkg')?.getComponent('Host');
+	const decodedGear = decoded?.getChildById('n0')?.listGears()[0];
+	t.true(decodedGear?.getPositionsInPercent());
+	t.is(decodedGear?.getEaseType(), 31);
+	t.is(decodedGear?.getCustomEasePath(), '0,0.25,0.75');
+	t.is(decodedGear?.getValues(), '10,20,0.25,0.5|30,40,0.75,0.25');
+});
+
+test('binary protocol regressions: GSlider/GProgressBar 13B Block 6, templateVars, BlendMode 6..12, unbound gear, direct GComboBox, zero scrollBarMargin', async (t) => {
+	const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'ofgui-bin-b2-'));
+	t.teardown(() => fs.rm(dir, { recursive: true, force: true }));
+
+	const doc = new Document();
+	const pkg = doc.createPackage('B2Pkg').setId('pkgb2');
+	const comp = doc
+		.createComponent('Host')
+		.setId('cmpb2')
+		.setSize(400, 300)
+		.setOverflow(2)
+		.setScrollBarMargin({ top: 0, bottom: 0, left: 0, right: 0 });
+	const ctrl = doc.createController('choice');
+	ctrl.addPage(doc.createControllerPage('A').setId('0'));
+	ctrl.addPage(doc.createControllerPage('B').setId('1'));
+	comp.addController(ctrl);
+
+	// B2: direct GSlider & GProgressBar
+	const slider = doc.createGSlider('slider').setId('s0').setValue(35).setMax(120).setMin(10);
+	const pbar = doc.createGProgressBar('pbar').setId('p0').setValue(45).setMax(200).setMin(5);
+
+	// B3: templateVarsEnabled across plain, rich, input text
+	const plainText = doc.createGTextField('t0').setId('t0').setText('hi {name}').setTemplateVarsEnabled(true);
+	const richText = doc.createGRichTextField('t1').setId('t1').setText('[b]{v}[/b]').setTemplateVarsEnabled(true);
+	const inputText = doc.createGTextInput('t2').setId('t2').setText('plain').setTemplateVarsEnabled(false);
+
+	// B4: BlendMode 6..12 (including mixed-case One_OneMinusSrcAlpha)
+	const blendSpecs = [
+		['bm6', 'mask', 'mask'],
+		['bm7', 'below', 'below'],
+		['bm8', 'off', 'off'],
+		['bm9', 'One_OneMinusSrcAlpha', 'one_oneminussrcalpha'],
+		['bm10', 'custom1', 'custom1'],
+		['bm11', 'custom2', 'custom2'],
+		['bm12', 'custom3', 'custom3'],
+	] as const;
+	const blendChildren = blendSpecs.map(([id, inputMode]) =>
+		doc.createGImage(id).setId(id).setSrc('img0').setBlendMode(inputMode),
+	);
+
+	// B6: Unbound Gear must be skipped (not bound to controller 0)
+	const unboundHost = doc.createGGraph('unbound').setId('u0').setGraphType(0);
+	unboundHost.addGear(doc.createGear('orphan').setGearType(GearType.XY).setPages('0').setValues('5,5'));
+
+	// B8: Direct GComboBox preserves selectionController and omits unset titleColor
+	const comboDefault = doc.createGComboBox('comboDefault').setId('c0').setSelectionController('choice');
+	t.is(comboDefault.getTitleColor(), '', 'new GComboBox leaves titleColor unset by default');
+
+	// B11: TransitionItem 12-byte Block 1 (empty endLabel) & Unknown action type
+	const trans = doc.createTransition('t0');
+	trans.addItem(
+		doc
+			.createTransitionItem()
+			.setTime(0)
+			.setActionType(TransitionActionType.Alpha)
+			.setTargetId('t0')
+			.setTween(true)
+			.setDuration(12)
+			.setStartValue(['0'])
+			.setEndValue(['1']),
+	);
+	trans.addItem(
+		doc
+			.createTransitionItem()
+			.setTime(0)
+			.setActionType(TransitionActionType.Unknown)
+			.setTargetId('t0')
+			.setStartValue([]),
+	);
+	comp.addTransition(trans);
+
+	for (const child of [slider, pbar, plainText, richText, inputText, ...blendChildren, unboundHost, comboDefault]) {
+		comp.addChild(child);
+	}
+	pkg.addResource(comp);
+
+	const io = new NodeIO();
+	// Test v4 (13-byte ProgressBar & Slider Block 6) AND v7
+	for (const version of [4, 7] as const) {
+		const outPath = path.join(dir, `B2Pkg_v${version}.bytes`);
+		await io.writeBinary(doc, outPath, { compressed: false, version });
+
+		// Verify B11: zero scrollBarMargin emits bool=false (no 16 zero bytes) in Block 7
+		if (version === 7) {
+			const rawFile = await fs.readFile(outPath);
+			const pkgBuf = new ByteBuffer(rawFile.buffer, rawFile.byteOffset, rawFile.byteLength);
+			pkgBuf.pos = 4;
+			pkgBuf.version = pkgBuf.getInt32();
+			pkgBuf.readBool();
+			pkgBuf.readUTFString();
+			pkgBuf.readUTFString();
+			pkgBuf.skip(20);
+			const pkgIdx = pkgBuf.pos;
+			pkgBuf.seek(pkgIdx, 4);
+			const sCnt = pkgBuf.getInt32();
+			const tbl: string[] = [];
+			for (let i = 0; i < sCnt; i++) tbl.push(pkgBuf.readUTFString());
+			pkgBuf.stringTable = tbl;
+			pkgBuf.seek(pkgIdx, 1);
+			pkgBuf.getUint16();
+			pkgBuf.getInt32();
+			pkgBuf.readByte();
+			pkgBuf.readS();
+			pkgBuf.readS();
+			pkgBuf.readS();
+			pkgBuf.readS();
+			pkgBuf.readBool();
+			pkgBuf.getInt32();
+			pkgBuf.getInt32();
+			pkgBuf.readByte();
+			const compBuf = pkgBuf.readBuffer();
+			t.true(compBuf.seek(0, 7));
+			compBuf.getUint8(); // scrollType
+			compBuf.getUint8(); // scrollBarDisplay
+			compBuf.getInt32(); // scrollBarFlags
+			t.false(compBuf.readBool(), 'zero scrollBarMargin emits false instead of 16 zero bytes');
+		}
+
+		const decoded = (await io.readBinary(outPath)).getRoot().getPackage('B2Pkg')?.getComponent('Host');
+		t.truthy(decoded);
+
+		const decSlider = decoded?.getChildById('s0') as any;
+		t.is(decSlider?.getValue(), 35, `v${version} GSlider value preserved`);
+		t.is(decSlider?.getMax(), 120, `v${version} GSlider max preserved`);
+		t.is(decSlider?.getMin(), 10, `v${version} GSlider min preserved`);
+
+		const decPbar = decoded?.getChildById('p0') as any;
+		t.is(decPbar?.getValue(), 45, `v${version} GProgressBar value preserved`);
+		t.is(decPbar?.getMax(), 200, `v${version} GProgressBar max preserved`);
+		t.is(decPbar?.getMin(), 5, `v${version} GProgressBar min preserved`);
+
+		t.true((decoded?.getChildById('t0') as GTextField)?.getTemplateVarsEnabled());
+		t.true((decoded?.getChildById('t1') as GTextField)?.getTemplateVarsEnabled());
+		t.false((decoded?.getChildById('t2') as GTextField)?.getTemplateVarsEnabled());
+
+		for (const [id, , expectedMode] of blendSpecs) {
+			t.is(decoded?.getChildById(id)?.getBlendMode(), expectedMode, `v${version} blendMode ${expectedMode}`);
+		}
+
+		const decUnbound = decoded?.getChildById('u0') as any;
+		t.is(decUnbound?.listGears().length, 0, 'unbound gear is skipped in binary');
+		t.is(decUnbound?.getGraphType(), 0, 'empty GGraph decodes without misalignment');
+
+		const decCombo = decoded?.getChildById('c0') as any;
+		t.is(decCombo?.getSelectionController(), 'choice', 'direct GComboBox selectionController survives');
+		t.is(decCombo?.getTitleColor(), '', 'direct GComboBox unset titleColor stays empty');
+
+		const decTrans = decoded?.listTransitions()[0];
+		t.is(decTrans?.listItems()[0]?.getDuration(), 12, '12-byte TransitionItem Block 1 decodes cleanly');
+		t.is(decTrans?.listItems()[1]?.getActionType(), TransitionActionType.Unknown);
+		t.deepEqual(decTrans?.listItems()[1]?.getStartValue(), []);
+	}
+});
+
+test('binary protocol regressions: ObjectType.Swf child reserves raw index slot, V1 version gates, and effectiveResourceIds remapping', async (t) => {
+	const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'ofgui-bin-b5-'));
+	t.teardown(() => fs.rm(dir, { recursive: true, force: true }));
+
+	// B5: ObjectType.Swf at index 0 must NOT shift groupIndex, relations, maskIndex, or transition targetId
+	const doc = new Document();
+	const pkg = doc.createPackage('SwfPkg').setId('pkgswf');
+	const comp = doc.createComponent('Host').setId('cmpswf').setSize(300, 200).setMask('img2');
+	const swfPlaceholder = doc.createGImage('swfSlot').setId('swf0').setSrc('res0');
+	const grp = doc.createGGroup('grp').setId('g1').setAdvanced(true);
+	const img2 = doc
+		.createGImage('img2')
+		.setId('img2')
+		.setSrc('res1')
+		.setGroup('g1')
+		.setRelations([{ target: 'g1', type: RelationType.Width, usePercent: false }]);
+	comp.addChild(swfPlaceholder);
+	comp.addChild(grp);
+	comp.addChild(img2);
+	comp.setRelations([{ target: 'img2', type: RelationType.Height, usePercent: false }]);
+	const trans = doc.createTransition('t0');
+	trans.addItem(
+		doc
+			.createTransitionItem()
+			.setTime(0)
+			.setActionType(TransitionActionType.Alpha)
+			.setTargetId('img2')
+			.setStartValue(['0.5']),
+	);
+	comp.addTransition(trans);
+	pkg.addResource(comp);
+
+	const io = new NodeIO();
+	const swfPath = path.join(dir, 'SwfPkg.bytes');
+	await io.writeBinary(doc, swfPath, { compressed: false, version: 7 });
+
+	// Patch child 0 objectType byte from 0 (GImage) to 2 (ObjectType.Swf)
+	const raw = new Uint8Array(await fs.readFile(swfPath));
+	const view = new DataView(raw.buffer, raw.byteOffset, raw.byteLength);
+	const pb = new ByteBuffer(raw.buffer, raw.byteOffset, raw.byteLength);
+	pb.pos = 4;
+	pb.version = pb.getInt32();
+	pb.readBool();
+	pb.readUTFString();
+	pb.readUTFString();
+	pb.skip(20);
+	const pkgIdx = pb.pos;
+	pb.seek(pkgIdx, 4);
+	const sCnt = pb.getInt32();
+	const tbl: string[] = [];
+	for (let i = 0; i < sCnt; i++) tbl.push(pb.readUTFString());
+	pb.stringTable = tbl;
+	pb.seek(pkgIdx, 1);
+	pb.getUint16();
+	pb.getInt32();
+	pb.readByte();
+	pb.readS();
+	pb.readS();
+	pb.readS();
+	pb.readS();
+	pb.readBool();
+	pb.getInt32();
+	pb.getInt32();
+	pb.readByte();
+	const compDataLen = pb.getUint32();
+	const compDataStart = pb.pos;
+	const compBuf = new ByteBuffer(raw.buffer, raw.byteOffset + compDataStart, compDataLen);
+	compBuf.seek(0, 2);
+	compBuf.getInt16(); // childCount
+	compBuf.getInt16(); // child0 len
+	const child0Start = compBuf.pos;
+	compBuf.seek(child0Start, 0);
+	const absObjectTypePos = compDataStart + compBuf.pos;
+	t.is(view.getUint8(absObjectTypePos), 0, 'located child 0 objectType byte');
+	view.setUint8(absObjectTypePos, 2); // ObjectType.Swf
+	await fs.writeFile(swfPath, raw);
+
+	const decodedSwfComp = (await io.readBinary(swfPath)).getRoot().getPackage('SwfPkg')?.getComponent('Host');
+	t.truthy(decodedSwfComp);
+	t.is(decodedSwfComp?.listChildren().length, 2, 'Swf child is omitted from displayList');
+	t.is(decodedSwfComp?.getMask(), 'img2', 'component mask index does not shift past Swf');
+	t.deepEqual(decodedSwfComp?.getRelations(), [{ target: 'img2', type: RelationType.Height, usePercent: false }]);
+	const decImg2 = decodedSwfComp?.getChildById('img2') as any;
+	t.is(decImg2?.getGroup(), 'g1', 'child groupIndex does not shift past Swf');
+	t.deepEqual(decImg2?.getRelations(), [{ target: 'g1', type: RelationType.Width, usePercent: false }]);
+	t.is(
+		decodedSwfComp?.listTransitions()[0]?.listItems()[0]?.getTargetId(),
+		'img2',
+		'transition target does not shift',
+	);
+
+	// B7: V1 binary compatibility across gated fields
+	const v1Doc = new Document();
+	const v1Pkg = v1Doc.createPackage('V1Pkg').setId('pkgv1');
+	const v1Comp = v1Doc
+		.createComponent('SliderHost')
+		.setId('cmpv1')
+		.setSize(200, 100)
+		.setExtensionType('Slider')
+		.setTitleType(1)
+		.setReverse(true)
+		.setWholeNumbers(true)
+		.setChangeOnClick(false);
+	const v1Ctrl = v1Doc.createController('c0');
+	v1Ctrl.addPage(v1Doc.createControllerPage('a').setId('0'));
+	v1Comp.addController(v1Ctrl);
+	const v1Group = v1Doc.createGGroup('g0').setId('g0').setAdvanced(true).setLayout(1).setLineGap(4).setColumnGap(6);
+	const v1Slider = v1Doc.createGSlider('sl').setId('s0').setValue(25).setMax(100).setMin(5);
+	const v1List = v1Doc.createGList('ls').setId('l0').setLayout(1);
+	const v1Disp2 = v1Doc
+		.createGear('d2')
+		.setGearType(GearType.Display2)
+		.setController(v1Ctrl)
+		.setPages('0')
+		.setCondition('1');
+	v1List.addGear(v1Disp2);
+	const v1Trans = v1Doc.createTransition('tr');
+	v1Trans.addItem(
+		v1Doc
+			.createTransitionItem()
+			.setTime(0)
+			.setActionType(TransitionActionType.XY)
+			.setTargetId('s0')
+			.setStartValue(['12', '34']),
+	);
+	v1Comp.addChild(v1Group);
+	v1Comp.addChild(v1Slider);
+	v1Comp.addChild(v1List);
+	v1Comp.addTransition(v1Trans);
+	v1Pkg.addResource(v1Comp);
+
+	const v1Path = path.join(dir, 'V1Pkg.bytes');
+	await io.writeBinary(v1Doc, v1Path, { compressed: false, version: 1 });
+	const decV1 = (await io.readBinary(v1Path)).getRoot().getPackage('V1Pkg')?.getComponent('SliderHost');
+	t.is(decV1?.getTitleType(), 1);
+	t.true(decV1?.getReverse());
+	t.is((decV1?.getChildById('g0') as any)?.getLineGap(), 4);
+	t.is((decV1?.getChildById('g0') as any)?.getColumnGap(), 6);
+	t.is((decV1?.getChildById('s0') as any)?.getValue(), 25);
+	t.is((decV1?.getChildById('s0') as any)?.getMax(), 100);
+	t.deepEqual(decV1?.listTransitions()[0]?.listItems()[0]?.getStartValue(), ['12', '34']);
+
+	// B10: effectiveResourceIds local resource ID remapping across PixelHitTest, sounds, hitTest, transitions, gears, propertyOverrides
+	const remapDoc = new Document();
+	const remapPkg = remapDoc.createPackage('RemapPkg').setId('pkgrmp');
+	const imgRes = remapDoc
+		.createImageResource('hit.png')
+		.setId('imgOrig')
+		.setPath('/')
+		.setPixelHitTestData({ pixelWidth: 2, scaleDenominator: 1, pixels: new Uint8Array([0b11000000]) });
+	remapPkg.addResource(imgRes);
+	const remapComp = remapDoc
+		.createComponent('Main')
+		.setId('cmprmp')
+		.setSize(100, 100)
+		.setHitTest('imgOrig,1,2')
+		.setAddedToStageSound('ui://pkgrmpsndOrig')
+		.setRemovedFromStageSound('ui://pkgrmpsndOrig');
+	const rCtrl = remapDoc.createController('c0');
+	rCtrl.addPage(remapDoc.createControllerPage('a').setId('0'));
+	remapComp.addController(rCtrl);
+	const rChild = remapDoc
+		.createGComponent('sub')
+		.setId('n0')
+		.setSrc('sub0')
+		.setPropertyOverrides([
+			{ target: 'icon', propertyId: 1, value: 'ui://pkgrmpimgOrig' },
+			{ target: 'title', propertyId: 0, value: 'see [img]ui://pkgrmpimgOrig[/img]' },
+		]);
+	rChild.addGear(
+		remapDoc
+			.createGear('gIcon')
+			.setGearType(GearType.Icon)
+			.setController(rCtrl)
+			.setPages('0')
+			.setPageValues({ '0': 'ui://pkgrmpimgOrig' })
+			.setDefaultValue('ui://pkgrmpimgOrig'),
+	);
+	rChild.addGear(
+		remapDoc
+			.createGear('gText')
+			.setGearType(GearType.Text)
+			.setController(rCtrl)
+			.setPages('0')
+			.setPageValues({ '0': '[img]ui://pkgrmpimgOrig[/img]' })
+			.setDefaultValue('[img]ui://pkgrmpimgOrig[/img]'),
+	);
+	remapComp.addChild(rChild);
+	const rTrans = remapDoc.createTransition('t0');
+	rTrans.addItem(
+		remapDoc
+			.createTransitionItem()
+			.setTime(0)
+			.setActionType(TransitionActionType.Sound)
+			.setStartValue(['ui://pkgrmpsndOrig', '80']),
+	);
+	rTrans.addItem(
+		remapDoc
+			.createTransitionItem()
+			.setTime(0)
+			.setActionType(TransitionActionType.Icon)
+			.setTargetId('n0')
+			.setStartValue(['ui://pkgrmpimgOrig']),
+	);
+	rTrans.addItem(
+		remapDoc
+			.createTransitionItem()
+			.setTime(0)
+			.setActionType(TransitionActionType.Text)
+			.setTargetId('n0')
+			.setStartValue(['[img]ui://pkgrmpimgOrig[/img]']),
+	);
+	remapComp.addTransition(rTrans);
+	remapPkg.addResource(remapComp);
+
+	const remapPath = path.join(dir, 'RemapPkg.bytes');
+	await io.writeBinary(remapDoc, remapPath, {
+		compressed: false,
+		version: 7,
+		packageContext: {
+			publishedResourceIds: new Set(['imgOrig', 'cmprmp']),
+			effectiveResourceIds: new Map([
+				['imgOrig', 'imgBr'],
+				['sndOrig', 'sndBr'],
+			]),
+			publishedFiles: new Map(),
+			includeBranches: false,
+		},
+	});
+	const decRemapPkg = (await io.readBinary(remapPath)).getRoot().getPackage('RemapPkg');
+	const decHitImg = decRemapPkg?.getResourceById('imgBr') as any;
+	t.truthy(decHitImg?.getPixelHitTestData(), 'Block 3 PixelHitTest itemId uses remapped effectiveResourceId');
+	const decRemapComp = decRemapPkg?.getComponent('Main');
+	t.is(decRemapComp?.getHitTest(), 'imgBr,1,2');
+	t.is(decRemapComp?.getAddedToStageSound(), 'ui://pkgrmpsndBr');
+	t.is(decRemapComp?.getRemovedFromStageSound(), 'ui://pkgrmpsndBr');
+	const decRChild = decRemapComp?.getChildById('n0') as GComponent;
+	t.deepEqual(decRChild?.getPropertyOverrides(), [
+		{ target: 'icon', propertyId: 1, value: 'ui://pkgrmpimgBr' },
+		{ target: 'title', propertyId: 0, value: 'see [img]ui://pkgrmpimgBr[/img]' },
+	]);
+	const iconGear = decRChild?.listGears().find((g) => g.getGearType() === GearType.Icon);
+	const textGear = decRChild?.listGears().find((g) => g.getGearType() === GearType.Text);
+	t.is(iconGear?.getDefaultValue(), 'ui://pkgrmpimgBr');
+	t.is(textGear?.getDefaultValue(), '[img]ui://pkgrmpimgBr[/img]');
+	const rItems = decRemapComp?.listTransitions()[0]?.listItems() ?? [];
+	t.deepEqual(rItems[0]?.getStartValue(), ['ui://pkgrmpsndBr', '80']);
+	t.deepEqual(rItems[1]?.getStartValue(), ['ui://pkgrmpimgBr']);
+	t.deepEqual(rItems[2]?.getStartValue(), ['[img]ui://pkgrmpimgBr[/img]']);
 });

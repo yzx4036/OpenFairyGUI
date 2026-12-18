@@ -9,6 +9,7 @@ function isTextLikeDisplayNode(node: UamDisplayNode): node is UamTextLikeDisplay
 }
 
 export function applyDisplayNodePropsUpdate(node: UamDisplayNode, props: UamDisplayNodePropsUpdate): void {
+	if (props.name !== undefined) node.name = props.name;
 	if (props.position !== undefined) node.position = { ...props.position };
 	if (props.size !== undefined) node.size = { ...props.size };
 	if (props.locked !== undefined) node.locked = props.locked;
@@ -30,10 +31,14 @@ export function applyDisplayNodePropsUpdate(node: UamDisplayNode, props: UamDisp
 	if (props.filterData !== undefined) node.filterData = props.filterData;
 	if (props.customData !== undefined) node.customData = props.customData;
 	if (props.group !== undefined) {
-		if (!('group' in node)) {
-			throw new Error(`Group references are not supported on display node kind "${node.kind}".`);
-		}
 		node.group = props.group;
+	}
+	if (props.relations !== undefined) {
+		node.relations = props.relations.map((relation) => ({
+			targetNodeId: relation.targetNodeId,
+			type: relation.type,
+			usePercent: relation.usePercent,
+		}));
 	}
 
 	if (props.textProperties !== undefined) {

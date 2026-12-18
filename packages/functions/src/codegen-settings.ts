@@ -54,7 +54,9 @@ export function resolveCodeGenerationSettings(doc: Document): Required<CliCodeGe
 }
 
 export function resolvePackageCodegenPlan(
-	pkg: Package, settings: Required<CliCodeGenerationSettings>, options: PublishCodeGenerationOptions,
+	pkg: Package,
+	settings: Required<CliCodeGenerationSettings>,
+	options: PublishCodeGenerationOptions,
 	customProperties: Record<string, unknown> = {},
 ): ResolvedPackageCodegenPlan | null {
 	const rawCodePath = expandPathVariables(pkg.getCodePath() || settings.codePath || '', customProperties).trim();
@@ -62,9 +64,13 @@ export function resolvePackageCodegenPlan(
 
 	const packageFolderName = normalizeTypeName(pkg.getName()) || 'Package';
 	const outputDir = resolveCodePath(rawCodePath, options.basePath, options.fs);
-	const packageNamespace = settings.packageName
-		? `${settings.packageName}.${packageFolderName}`
-		: packageFolderName;
+	const rawPackageName = settings.packageName.trim();
+	if (rawPackageName && !/^[A-Za-z_][0-9A-Za-z_]*(?:\.[A-Za-z_][0-9A-Za-z_]*)*$/u.test(rawPackageName)) {
+		throw new Error(
+			`codegen: Invalid packageName "${settings.packageName}"; expected dot-separated ASCII identifiers.`,
+		);
+	}
+	const packageNamespace = rawPackageName ? `${rawPackageName}.${packageFolderName}` : packageFolderName;
 
 	return {
 		outputDir,
@@ -82,11 +88,7 @@ export function supportsCodeGenerationLane(doc: Document, codeType: string): boo
 	return false;
 }
 
-function resolveCodePath(
-	codePath: string,
-	basePath: string | undefined,
-	fs: Pick<PublishFileSystem, 'join'>,
-): string {
+function resolveCodePath(codePath: string, basePath: string | undefined, fs: Pick<PublishFileSystem, 'join'>): string {
 	if (isAbsolutePathLike(codePath)) return trimTrailingSlashes(codePath);
 	const projectBasePath = resolveProjectBasePath(basePath);
 	return projectBasePath ? trimTrailingSlashes(fs.join(projectBasePath, codePath)) : trimTrailingSlashes(codePath);

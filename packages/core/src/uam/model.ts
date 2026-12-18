@@ -1,3 +1,4 @@
+import type { LabelInputSettings } from '../properties/g-component.js';
 import type { ControllerHomePageType } from '../properties/controller.js';
 import type { ProjectSettings } from '../types/settings.js';
 import type { ProjectDiagnostic } from '../validation.js';
@@ -93,19 +94,9 @@ export interface UamResourceFolder {
 	atlas: string;
 }
 
-export type UamResource =
-	| UamAssetResource
-	| UamComponentResource;
+export type UamResource = UamAssetResource | UamComponentResource;
 
-export type UamAssetResourceKind =
-	| 'image'
-	| 'sound'
-	| 'misc'
-	| 'swf'
-	| 'font'
-	| 'movieClip'
-	| 'spine'
-	| 'dragonBones';
+export type UamAssetResourceKind = 'image' | 'sound' | 'misc' | 'swf' | 'font' | 'movieClip' | 'spine' | 'dragonBones';
 
 interface UamAssetResourceBase {
 	id: string;
@@ -133,6 +124,7 @@ export interface UamImageResourceProperties {
 	quality: number;
 	smoothing: boolean;
 	duplicatePadding: boolean;
+	disableTrim?: boolean;
 	scaleOption: 0 | 1 | 2;
 	scale9Grid: [number, number, number, number] | null;
 	tileGridIndice: number;
@@ -155,6 +147,7 @@ export interface UamMovieClipFrame {
 }
 
 export interface UamMovieClipResourceProperties {
+	textureSetMode?: string;
 	interval: number;
 	repeatDelay: number;
 	swing: boolean;
@@ -177,10 +170,7 @@ export interface UamGenericAssetResource extends UamAssetResourceBase {
 	metadata?: Record<string, unknown> | null;
 }
 
-export type UamAssetResource =
-	| UamImageResource
-	| UamMovieClipResource
-	| UamGenericAssetResource;
+export type UamAssetResource = UamImageResource | UamMovieClipResource | UamGenericAssetResource;
 
 export interface UamComponentResource {
 	kind: 'component';
@@ -198,6 +188,7 @@ export interface UamComponentModel {
 	size: UamSize;
 	properties: UamComponentProperties;
 	customData: string;
+	relations?: UamRelation[];
 	displayList: UamDisplayNode[];
 	controllers: UamControllerModel[];
 	transitions: UamTransitionModel[];
@@ -275,59 +266,59 @@ export interface UamComponentInstanceComboItem {
 
 export type UamComponentInstanceProperties =
 	| {
-		extensionType: 'Button';
-		title: string;
-		selectedTitle: string;
-		icon: string;
-		selectedIcon: string;
-		titleColor: string;
-		titleFontSize: number;
-		controller: string;
-		page: string;
-		checked: boolean;
-		sound: string;
-		soundVolumeScale: number;
-	}
+			extensionType: 'Button';
+			title: string;
+			selectedTitle: string;
+			icon: string;
+			selectedIcon: string;
+			titleColor: string;
+			titleFontSize: number;
+			controller: string;
+			page: string;
+			checked: boolean;
+			sound: string;
+			soundVolumeScale: number;
+	  }
 	| {
-		extensionType: 'Label';
-		title: string;
-		icon: string;
-		titleColor: string;
-		titleFontSize: number;
-		promptText: string;
-		sound: string;
-		soundVolumeScale: number;
-	}
+			extensionType: 'Label';
+			title: string;
+			icon: string;
+			titleColor: string;
+			titleFontSize: number;
+			inputSettings: LabelInputSettings | null;
+			sound: string;
+			soundVolumeScale: number;
+	  }
 	| {
-		extensionType: 'ComboBox';
-		title: string;
-		icon: string;
-		titleColor: string;
-		popupDirection: number;
-		sound: string;
-		soundVolumeScale: number;
-		visibleItemCount: number;
-		selectionController: string;
-		autoClearItems: boolean;
-		items: UamComponentInstanceComboItem[];
-	}
+			extensionType: 'ComboBox';
+			title: string;
+			icon: string;
+			titleColor: string;
+			popupDirection: number;
+			sound: string;
+			soundVolumeScale: number;
+			visibleItemCount: number;
+			selectionController: string;
+			autoClearItems: boolean;
+			items: UamComponentInstanceComboItem[];
+	  }
 	| {
-		extensionType: 'ProgressBar';
-		value: number;
-		max: number;
-		min: number;
-		sound: string;
-		soundVolumeScale: number;
-	}
+			extensionType: 'ProgressBar';
+			value: number;
+			max: number;
+			min: number;
+			sound: string;
+			soundVolumeScale: number;
+	  }
 	| {
-		extensionType: 'Slider';
-		value: number;
-		max: number;
-		min: number;
-	}
+			extensionType: 'Slider';
+			value: number;
+			max: number;
+			min: number;
+	  }
 	| {
-		extensionType: 'ScrollBar';
-	};
+			extensionType: 'ScrollBar';
+	  };
 
 export type UamDisplayNodeKind =
 	| 'image'
@@ -349,7 +340,20 @@ export type UamDisplayNodeKind =
 	| 'slider'
 	| 'scrollBar';
 
-export type UamBlendMode = 'normal' | 'none' | 'add' | 'multiply' | 'screen' | 'erase';
+export type UamBlendMode =
+	| 'normal'
+	| 'none'
+	| 'add'
+	| 'multiply'
+	| 'screen'
+	| 'erase'
+	| 'mask'
+	| 'below'
+	| 'off'
+	| 'one_oneminussrcalpha'
+	| 'custom1'
+	| 'custom2'
+	| 'custom3';
 
 export interface UamDisplayNodeBase {
 	kind: UamDisplayNodeKind;
@@ -395,6 +399,8 @@ export interface UamImageProperties {
 export interface UamImageNode extends UamGroupableDisplayNodeBase, UamImageProperties {
 	kind: 'image';
 	resource: UamResourceRef;
+	/** Preserved editor file hint for this image instance; resource identifies the target. */
+	fileName?: string;
 }
 
 export interface UamTextProperties {
@@ -570,7 +576,7 @@ export interface UamLoaderProperties {
 	clearOnPublish: boolean;
 }
 
-export interface UamLoaderNode extends UamDisplayNodeBase, UamLoaderProperties {
+export interface UamLoaderNode extends UamGroupableDisplayNodeBase, UamLoaderProperties {
 	kind: 'loader';
 	pivot: UamPoint;
 }
@@ -591,7 +597,7 @@ export interface UamLoader3DProperties {
 	clearOnPublish: boolean;
 }
 
-export interface UamLoader3DNode extends UamDisplayNodeBase, UamLoader3DProperties {
+export interface UamLoader3DNode extends UamGroupableDisplayNodeBase, UamLoader3DProperties {
 	kind: 'loader3D';
 }
 
@@ -610,6 +616,11 @@ export interface UamMovieClipNode extends UamGroupableDisplayNodeBase, UamMovieC
 interface UamComponentDerivedNodeBase extends UamGroupableDisplayNodeBase {
 	/** Parent component controller driving this instance's paged scrolling. */
 	pageController?: string;
+	/**
+	 * Editor file hint for the referenced component, relative to its package. `src`/`packageId` remain the
+	 * authoritative reference; the hint is preserved as written and may be stale after moves or renames.
+	 */
+	fileName?: string;
 	src: string;
 	packageId: string;
 }
@@ -625,6 +636,9 @@ interface UamTitleControlNodeBase extends UamComponentDerivedNodeBase {
 
 export interface UamButtonNode extends UamTitleControlNodeBase {
 	kind: 'button';
+	controller?: string;
+	page?: string;
+	checked?: boolean;
 	selectedTitle: string;
 	selectedIcon: string;
 	mode: number;
@@ -634,6 +648,7 @@ export interface UamButtonNode extends UamTitleControlNodeBase {
 
 export interface UamLabelNode extends UamTitleControlNodeBase {
 	kind: 'label';
+	inputSettings?: LabelInputSettings | null;
 }
 
 export interface UamComboBoxNode extends UamTitleControlNodeBase {
@@ -644,6 +659,7 @@ export interface UamComboBoxNode extends UamTitleControlNodeBase {
 	selectedIndex: number;
 	visibleItemCount: number;
 	popupDirection: number;
+	selectionController?: string;
 }
 
 export interface UamProgressBarNode extends UamComponentDerivedNodeBase {

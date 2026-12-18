@@ -6,7 +6,7 @@ MCP server adapter for OpenFairyGUI backend runtime services.
 
 `@openfairygui/mcp` is a thin Model Context Protocol adapter over `@openfairygui/backend`.
 
-It maps the backend P2 runtime surface into MCP tools:
+It maps the backend runtime surface into MCP tools:
 
 - `getCapabilities`
 - `openSession`
@@ -14,6 +14,9 @@ It maps the backend P2 runtime surface into MCP tools:
 - `getSession`
 - `getProjectOutline`
 - `queryEntity`
+- `queryEntities`
+- `queryDisplayNodes`
+- `searchDisplayNodes`
 - `readSessionState`
 - `readResourceBytes`
 - `validateSession`
@@ -22,9 +25,6 @@ It maps the backend P2 runtime surface into MCP tools:
 - `saveSession`
 - `materializeSession`
 - `closeSession`
-- `getEvents`
-- `getCacheSnapshot`
-- `refreshCache`
 
 Each tool exposes a method-specific output schema for `structuredContent.backendResult`, preserving the backend envelope shape:
 
@@ -33,27 +33,24 @@ Each tool exposes a method-specific output schema for `structuredContent.backend
 - `error?`
 - `meta?`
 
-The factory registers the 20-method Backend catalog. The SDK owns dynamic discovery and dispatch, including Host tools added through `server.registerTool()`. Input/output schemas come from the canonical installed contract; discovery uses self-contained draft-07 `definitions`/`$ref` to reuse repeated structures without loosening the 41-operation union, call validators or input budgets. Installed operation documentation remains available through `openfairygui://contracts/operations` and `openfairygui://docs/index`.
+The factory registers the generated Backend catalog. The SDK owns dynamic discovery and dispatch, including Host tools added through `server.registerTool()`. Tool discovery uses draft-07 `definitions`/`$ref` input schemas and compact `tools/list` output envelopes (preserving per-tool error codes and Host policy branches), while server-side execution still validates against the full canonical output schemas. Installed operation documentation remains available through `openfairygui://contracts/operations` and `openfairygui://docs/index`.
 
-P1 also registers MCP-native ergonomics around the same backend surface:
+The server also registers MCP-native ergonomics around the same backend surface:
 
 - read-only resources for identity snapshots:
   - `openfairygui://backend/capabilities`
   - `openfairygui://backend/session/{sessionId}`
   - `openfairygui://backend/session/{sessionId}/outline`
-  - `openfairygui://backend/cache/{sessionId}`
-- prompts for capability inspection, session open/inspect, project-outline inspection, revision-checked transactions, save, and runtime polling
+- prompts for capability inspection, session open/inspect, project-outline inspection, revision-checked transactions, and save
 
-Resources return `application/json` text containing the unchanged backend result envelope. Parameterized event polling uses `getEvents`, without a resource URI query grammar.
+Resources return `application/json` text containing the unchanged backend result envelope.
 The project outline is revision-bound and exposes package, resource, folder, display-node, controller-page, and transition identities for transaction planning. It intentionally omits source bytes and full property payloads. `validateSession` returns the backend-owned read-only project validation report; the MCP adapter does not reinterpret its diagnostics.
 
-`readSessionState` returns a detached public UAM model without primary asset bytes, plus the current edit revision and source-read diagnostics. `readResourceBytes` reads one already-loaded primary asset with a required matching revision. Neither reads storage or changes the session. Both tools enforce their native response limits and a separate 16 MiB complete MCP response limit; see the installed method schemas and [workflow](../backend/docs/workflow.md).
+`readSessionState` returns a detached public UAM model without primary asset bytes, plus the current edit revision and source-read diagnostics. `readResourceBytes` reads one already-loaded primary asset with a required matching revision. Neither reads storage or changes the session. Both tools enforce their native response limits and a separate 16 MiB complete MCP response limit; see the installed method schemas and `openfairygui://docs/workflow` (or `ofgui docs cat workflow`).
 
-It does **not** redefine transaction selectors, transaction operations, path policy, session semantics, cache semantics, or backend error envelopes. Those remain owned by `@openfairygui/backend`, `@openfairygui/functions`, and `@openfairygui/core`.
+It does **not** redefine transaction selectors, transaction operations, path policy, session semantics, or backend error envelopes. Those remain owned by `@openfairygui/backend`, `@openfairygui/functions`, and `@openfairygui/core`.
 
-It also does **not** activate artifact publish/restore execution, subscriptions, or cache-as-source-of-truth behavior. MCP roots may be useful client context, but this package does not enforce roots or duplicate backend path canonicalization; backend path policy remains authoritative.
-
-`refreshCache` returns the refreshed cache snapshot in its response; clients do not poll a background task.
+It also does **not** activate artifact publish/restore execution or subscriptions. MCP roots may be useful client context, but this package does not enforce roots or duplicate backend path canonicalization; backend path policy remains authoritative.
 
 ## Usage
 
@@ -73,7 +70,7 @@ ofgui-mcp
 
 Pass `instructions` to the factory to publish Host guidance in the SDK initialize handshake.
 
-Use `toolPolicies` to gate selected tools before Backend executes. Each policy declares a synchronous Zod `failureSchema` and a `beforeCall` callback. The callback receives a detached copy of the validated wire input and may be async. Returning `undefined` invokes the original Backend method once with the original input; returning a declared `ok: false` envelope stops the call and produces matching text/`structuredContent.backendResult` with `isError: true`.
+Use `toolPolicies` to gate selected tools before Backend executes. Each policy declares a synchronous Zod `failureSchema` and a `beforeCall` callback. The callback receives a detached copy of the validated wire input and may be async. Returning `undefined` invokes the original Backend method once with the original input; returning a declared `ok: false` envelope stops the call and produces a bounded text diagnostic summary and the complete `structuredContent.backendResult` with `isError: true`.
 
 ```ts
 import { createOpenFairyGuiMcpServer, type OpenFairyGuiMcpToolPolicy } from '@openfairygui/mcp';
@@ -134,3 +131,11 @@ When running from a workspace checkout before publishing, point the command at t
   }
 }
 ```
+
+The default handshake explains docs → outline → query → preflight → apply → validate → save → close. `openfairygui_docs_read` exposes installed documentation to tool-only clients. Backend binary input and output fields use base64 strings; successful text content is a short pointer, and failed calls include bounded primary and nested diagnostic codes plus the error message for text-only error clients. `createOpenFairyGuiMcpServer({ publish })` explicitly adds `openfairygui_host_publish`; the injected host owns authorization, output confinement and plugin policy. Default stdio does not enable publishing.
+
+<!-- product-facts:start -->
+Package: `0.10.0` · Backend contract: `4.0.0` · Capability schema: `18`
+
+Operations: 42 · Backend methods: 17 · CLI commands: 19 · Diagnostic codes: 104
+<!-- product-facts:end -->

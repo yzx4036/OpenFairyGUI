@@ -6,11 +6,11 @@ Core's `UamTransactionOperation` and UAM models own parameter structure and tran
 
 ## Read the current session model and resource bytes
 
-Use `readSessionState({ sessionId, expectedRevision? })` to consume the complete current UAM, or `queryEntity` below for selected properties. The complete read returns a detached copy of state committed at the instant of the call: `project`, actual `revision`, `dirty`, `lastSavedRevision`, `readComplete`, `readDiagnostics` and `uamFidelity`.
+Use `readSessionState({ sessionId, expectedRevision? })` to consume the complete current UAM, or `queryEntity` below for selected properties. The complete read returns a detached copy of state committed at the instant of the call: `project`, actual `revision`, `dirty`, `lastSavedRevision`, `readComplete`, `readDiagnostics`, `uamFidelity`, and a bounded `uamFidelityReport` when `uamFidelity === 'unsupported'`.
 
 `project` derives directly from Core's public UAM types, excluding only the formal `sourceBytes` field on each asset resource. It retains `sourcePath`, complete components and Reader-retained JSON extensions. Extension properties named `sourceBytes` are not recursively removed. Only this complete read-model output schema accepts unnamed object fields; declared fields retain their formal types, and transaction inputs and existing query contracts are unchanged. Reads do not revalidate references, normalize or repair projects, or expose internal Documents, locks, filesystems, caches or cleanup queues.
 
-Call `readResourceBytes({ sessionId, expectedRevision, selector: { packageId, resourceId } })` for one asset resource's primary file bytes already held in the session. It returns the actual revision, selector and a detached `Uint8Array` (an integer array in MCP). It does not read disk, load auxiliary files or fill missing bytes. Components do not support this byte read.
+Call `readResourceBytes({ sessionId, expectedRevision, selector: { packageId, resourceId } })` for one asset resource's primary file bytes already held in the session. It returns the actual revision, selector and a detached `Uint8Array` (encoded as base64 strings on both MCP inputs and `structuredContent.backendResult` outputs). It does not read disk, load auxiliary files or fill missing bytes. Components do not support this byte read.
 
 ```ts
 const state = runtime.readSessionState({ sessionId });
@@ -25,15 +25,15 @@ if (!bytes.ok) throw new Error(bytes.error.code);
 
 Every resource read must carry the model's revision. `stale_read` returns both `expectedRevision` and `actualRevision`; discard that incomplete model/bytes collection and restart rather than mixing edit revisions. Reads neither wait for uncommitted transactions nor retain history or reserve a revision. Saves can update public `sourcePath`, dirty state and other bookkeeping without advancing the edit revision: sessionId + revision is not a permanent identity for identical complete raw UAM.
 
-`readComplete` and `uamFidelity` report existing session flags faithfully. In-memory sessions can report `true` / `full` even without source bytes. These flags do not guarantee complete bytes, rendering or saving. Missing/closed sessions return `session_not_found`; other refusals use `session_read_failed.reason`: `invalid_query`, `not_found`, `ambiguous`, `unsupported_resource`, `bytes_unavailable`, `response_budget_exceeded` or `non_json_value`. Failure never returns truncated data as success.
+`readComplete` and `uamFidelity` report existing session flags faithfully. In-memory sessions can report `true` / `full` even without source bytes. When `uamFidelity === 'unsupported'`, session snapshots and `readSessionState` attach `uamFidelityReport` with the failure `reason` (`incomplete_read`, `materialize_failed`, or `round_trip_mismatch`), an optional error summary, and up to 50 deterministically sorted diff entries (including line numbers and bounded excerpts); `uam_fidelity_unsupported` save/materialization failures expose the same report under `error.fidelityReport` and `meta.diagnostics`. These flags do not guarantee complete bytes, rendering or saving. Missing/closed sessions return `session_not_found`; other refusals use `session_read_failed.reason`: `invalid_query`, `not_found`, `ambiguous`, `unsupported_resource`, `bytes_unavailable`, `response_budget_exceeded` or `non_json_value`. Failure never returns truncated data as success.
 
 | Budget | Limit |
 |---|---|
 | `read.sessionState.limits` | 4 MiB of compact JSON UTF-8 for complete `data`, depth 64, 500000 nodes; checked before cloning |
 | `read.resourceBytes.maxBytes` | 1 MiB per primary file, checked before copying; empty byte arrays are readable |
-| Both new MCP tools | 16 MiB per complete JSON-serialized `CallToolResult`, including compact text and structuredContent; excess returns `mcp_response_budget_exceeded` without changing Backend budgets or other tools |
+| Both new MCP tools | 16 MiB per complete JSON-serialized `CallToolResult` (including text summary and structuredContent); excess returns `mcp_response_budget_exceeded` without changing Backend budgets or other tools |
 
-Measurements using the repository's pinned fixtures follow (bytes; model means `readSessionState.data`, response means complete `CallToolResult`; request-ID length and similar metadata can slightly change totals). These informed separate model/resource reads, not a promise of unlimited project size.
+Historical baseline measurements using the repository's pinned fixtures follow (bytes; model means `readSessionState.data`, response reflects the earlier full-text + integer-array `CallToolResult` baseline; current base64 output and short text summaries are smaller, and request-ID length or metadata can slightly change totals). These informed separate model/resource reads, not a promise of unlimited project size.
 
 | Project | Model JSON | Model MCP response | Largest primary file | Its resource MCP response |
 |---|---:|---:|---:|---:|
@@ -48,7 +48,7 @@ Every business command and `docs` subcommand uses the same shape: `{schemaVersio
 
 Exit codes are 0 for success, 1 for workflow failure, 2 for argument errors and 3 for incomplete validation. `--json` works before or after the command; stdout contains one JSON document and human logs go to stderr. Help/version remain text. Human mode keeps its reports and uses the same exit codes.
 
-`packages/cli/src/contracts.ts` owns output types. Generation covers 13 command paths, including parser-only `ofgui`/`docs` failures. `test:repo` checks registration coverage and installed consumers validate actual outputs against generated schemas. Read `ofgui docs schema cli/validate --json` or `ofgui docs cat "cli/docs cat" --json`; the self-contained schema is in `result.text`. MCP exposes `openfairygui://docs/cli/{command}`, with spaces encoded as `%20`. Type collection adds no runtime Backend-to-CLI dependency.
+`packages/cli/src/contracts.ts` owns output types. Generation covers all command paths, including parser-only `ofgui`/`docs` failures. `test:repo` checks registration coverage and installed consumers validate actual outputs against generated schemas. Read `ofgui docs schema cli/validate --json` or `ofgui docs cat "cli/docs cat" --json`; the self-contained schema is in `result.text`. MCP exposes `openfairygui://docs/cli/{command}`, with spaces encoded as `%20`. Type collection adds no runtime Backend-to-CLI dependency.
 
 ## Discover exact parameters
 
@@ -56,7 +56,9 @@ MCP `resources/list` exposes `openfairygui://contracts/operations`, listing oper
 
 Each tool in `tools/list` has input/output schemas derived from its Backend method instead of a shared loose result. The tool's `openfairygui/contractDigest` metadata, operation catalog, and table digest identify the same generated snapshot. Parameter or annotation changes fail checks if the snapshot or bilingual tables are stale.
 
-The MCP factory exposes a fixed Backend tool catalog. Discovery reuses existing Zod draft-07 `definitions` and local `$ref` support instead of expanding repeated transaction subtrees. Each schema contains every reference target and needs no network resolution. Calls retain the original Zod validators and budget checks; this changes transport representation without adding or omitting fields. Installed contract/individual-operation documents still provide draft-2020-12 `$defs`. See [agent evaluations](./agent-evaluations.md) for actual client discovery and execution checks.
+The MCP factory exposes a fixed Backend tool catalog. Input discovery reuses existing Zod draft-07 `definitions` and local `$ref` support instead of expanding repeated transaction subtrees, while `tools/list` output schemas emit compact per-tool envelopes preserving error codes and Host policy branches; calls still retain the full generated Zod validators and budget checks. Each schema contains every reference target and needs no network resolution; this changes transport representation without adding or omitting fields. Installed contract/individual-operation documents still provide draft-2020-12 `$defs`.
+
+The `apply_transaction` / `preflight_transaction` descriptions show a minimal `kind`-discriminated operation and point to the catalog and per-kind schema URIs above. When a `kind`-tagged union fails validation, MCP reports only the issues of the branch selected by the input `kind`, with full paths; operation-branch messages append `openfairygui://contracts/operations/<kind>`. A missing or unknown `kind` yields one `invalid_value` issue at the `…kind` path whose `values` and message list every valid kind, plus the per-operation schema URI template for operations. Other unions keep Zod's original issue; direct `callOpenFairyGuiBackendTool` calls throw the same issues. See [agent evaluations](./agent-evaluations.md) for actual client discovery and execution checks.
 
 ## Query current entities
 
@@ -86,7 +88,7 @@ Projections are fixed, without arbitrary field expressions. Supported kinds are 
 
 `updateProjectSettings` and `updatePackageSettings` replace complete settings snapshots. Query the corresponding `project` or `package`, copy `entity.properties.settings`, change only requested fields and retain all other nested settings and optional fields. Submit the complete `settings` with the queried revision; package settings also require the original `packageId` selector. After `stale_write`, query and replan to avoid overwriting other edits with an old snapshot. Settings queries share the same response budgets as other entities.
 
-Queries leave the project, revision, dirty state, cache and business events unchanged. Results are deeply detached from the session. Controllers and transitions use exact, case-sensitive names scoped to the selected component, not invented IDs or fuzzy matches. Identical names in different components do not conflict. Invalid structure, missing entities and non-unique identities within the selected scope return `entity_query_failed` with `reason` set to `invalid_query`, `not_found` or `ambiguous`; closed/missing sessions return `session_not_found`.
+Queries leave the project, revision, and dirty state unchanged. Results are deeply detached from the session. Controllers and transitions use exact, case-sensitive names scoped to the selected component, not invented IDs or fuzzy matches. Identical names in different components do not conflict. Invalid structure, missing entities and non-unique identities within the selected scope return `entity_query_failed` with `reason` set to `invalid_query`, `not_found` or `ambiguous`; closed/missing sessions return `session_not_found`.
 
 `updateController` and `updateTransition` accept complete snapshots, not partial patches. Copy queried `entity.properties` and change only requested fields; preserve page IDs/order/remarks, actions, item order and target references. Submit the original selector and queried revision. Updates preserve untouched page remarks and the transition's position in its component. After stale_write, query and replan the complete snapshot instead of blindly substituting a revision. A successful query does not prove references are valid; preview and validation remain separate. Gears already come with displayNode queries and need no separate tool.
 
@@ -94,13 +96,19 @@ Transition item `startValue` / `endValue` retain Core's `unknown[]`; queries do 
 
 Compact JSON `data` is limited to 262144 UTF-8 bytes, traversal depth 32 and 100000 nodes, advertised under `read.entityQuery.limits`. Properties are never truncated: excess returns `response_budget_exceeded`, and non-JSON values return `non_json_value`, as `entity_query_failed.reason`. Checks run before cloning; MCP envelopes and text copies are outside this data budget.
 
+### Filter display nodes within a component
+
+When locating candidate display nodes inside a component by modeled properties (such as disambiguating duplicate names), call `queryDisplayNodes` / `openfairygui_backend_query_display_nodes` with `{ sessionId, selector: { packageId, componentResourceId }, filter?, limit? }`. Supported `filter` fields are advertised in `read.displayNodeQuery.filterFields`: `kind`, `name`, `nameContains`, `text`, `textContains`, `title`, `titleContains`, `group`, `resourceId`, `url`, `visible`, `locked`, `touchable`, `hasGears`, and `hasRelations` (combined with logical AND; omitting `filter` or passing `{}` matches every node in the component).
+
+Results are bound to the current `revision` and return `totalMatched`, `truncated`, and `displayList`-ordered candidate summaries in `nodes` (exact `id`, `name`, `kind`, `index`, `position`, `size`, `visible`, `locked`, `touchable`, `gearCount`, `relationCount`, plus applicable `group`/`text`/`title`/`resource`/`url`). The default `limit` is 50 and the maximum is 200; matches beyond `limit` set `truncated: true` without silently truncating candidate fields. Response data is bounded by `read.displayNodeQuery.limits` (262144 UTF-8 bytes, depth 32, 100000 nodes), reusing `entity_query_failed` for invalid queries, missing/ambiguous components, or budget/non-JSON failures; zero matches return `ok: true` with an empty array. Preflight and transaction commits still require exact `displayNodeId` selectors; call `queryEntity` whenever complete gears, relations, or extended node properties are needed.
+
 ## Preview a transaction
 
 `preflightTransaction` / `openfairygui_backend_preflight_transaction` accepts the same `{ sessionId, expectedRevision, operations }` as `applyTransaction`. This is not merely a support check: Backend's `AuthoringService` checks the revision in its existing per-session exclusive queue, deeply copies the project and source bytes, calls the authoritative `applyUamTransactionAppAsync`, then discards the resulting project.
 
 Success returns `ok: true` with `data` containing `sessionId`, `baseRevision`, `projectedRevision` (after applying, not reserved), `mode: 'execute-and-discard'`, `impact` and `persistence`. Failures preserve transaction `error.code`, `stage`, operation locations and `meta.diagnostics`. `meta.revision` identifies the evaluated baseline; missing/closed sessions return `session_not_found`, and revision mismatches return `stale_write`. Inputs are copied before queuing, including detachment of SharedArrayBuffer-backed bytes.
 
-Neither success nor failure changes the authoritative project, revision, dirty state, pending file cleanup, caches or business events, or writes to disk.
+Neither success nor failure changes the authoritative project, revision, dirty state, or pending file cleanup, or writes to disk.
 
 `impact.entities` compares current and projected formal UAM: each entry has an exact `target`, `change` (added/removed/updated) and changed top-level `fields`, without property values or source bytes. Packages and the project have their own targets. Parent collections compare ordered IDs/names; nodes, controllers and transitions compare their own properties separately. Reference normalization/rewrites performed by execution appear too, not just input selectors.
 
@@ -118,12 +126,13 @@ A preview reserves no revision and does not guarantee later apply/save or public
 
 ## Transport and semantic boundaries
 
-- Core binary values remain `Uint8Array`. MCP represents declared binary fields as integer arrays (0–255) and explicitly restores them through generated field paths. Replacement operations, resource/package snapshots, and imported projects share this conversion. A same-named `sourceBytes` field in arbitrary JSON metadata is not rewritten.
+- Core binary values remain `Uint8Array`. MCP represents both declared input and output binary fields as base64 strings and explicitly converts and restores them through generated field paths. Replacement operations, resource/package snapshots, and imported projects share this conversion. A same-named `sourceBytes` field in arbitrary JSON metadata is not rewritten.
 - Host objects are not tool inputs: `openProjectSession.storage`, `saveSession.fileSystem`, and `materializeSession.storage/fileSystem/targetPath` remain excluded. Host injection uses Backend APIs.
 - Schemas preserve open fields declared by the actual types, including extension settings, resource metadata, and some dynamic values. They do not invent missing protocol definitions. Unknown fields on closed objects are rejected instead of silently dropped.
 - Homogeneous fixed tuples (such as the four numbers in `scale9Grid` / `cornerRadius`) use a single `items` schema with equal `minItems` / `maxItems`. MCP discovery does not need positional item arrays; element types and exact lengths stay enforced. Heterogeneous tuples retain their per-position constraints.
-- Inputs retain batch limits (1–1000), integer revisions, selector lengths, and aggregate node/depth/string budgets. General limits are depth 32, 100000 nodes, 10000 entries per array/object, 1000000 characters per string, and 256 per key. Only generated contract byte paths accept integer 0–255 arrays outside the general array-length and per-byte node limits; all byte fields together are limited to 8 MiB. Same-named fields in arbitrary metadata receive no exemption. Per-field schemas do not replace aggregate limits.
+- Inputs retain batch limits (1–1000), integer revisions, selector lengths, and aggregate node/depth/string budgets. General limits are depth 32, 100000 nodes, 10000 entries per array/object, 1000000 characters per string, and 256 per key. Only generated contract byte paths accept valid base64 strings outside the general 1000000-character string limit; decoded byte fields together are limited to 8 MiB. Same-named fields in arbitrary metadata receive no exemption. Per-field schemas do not replace aggregate limits.
 - Structural validity does not replace Core checks for references, resource content, field applicability, or legal operation batches, and does not guarantee execution or saving. MCP adds no second transaction kernel; preview only maps the authoritative Backend entrypoint.
+- The same contract snapshot also generates Core's payload table (`packages/core/src/uam/generated/operation-payload-schema.ts`), so SDK transactions accept the same snapshot structure as MCP; transport limits belong to MCP only.
 - Method-specific outputs preserve Backend error categories. Unhandled adapter errors use `backend_unhandled_error` without exposing internal exceptions. Structural schemas do not promise response budgets or diagnostic recovery policies.
 - The MCP factory's `toolPolicies` declare a Host `failureSchema` and `beforeCall` check for selected tools. Checks receive detached validated wire input; returning `undefined` invokes Backend once with the original input, while a declared `ok: false` branch stops the call. Tool response budgets also apply to Host failures; Backend results always use the canonical schema. SDK discovery includes subsequently registered Host tools and policy output extensions, marked by `openfairygui/hostPolicy` metadata. The fixed contract digest and installed corpus describe only the Backend branch.
 
@@ -132,7 +141,7 @@ A preview reserves no revision and does not guarantee later apply/save or public
 The tables summarize top-level parameters only; read schemas for nested fields and concrete results. SHA-256 identifies generated contract content, not a package version.
 
 <!-- contracts:start -->
-SHA-256: `6b115648024903f6e8799581d494c944426cdb965a181b029620ad8157b0923b`
+SHA-256: `bfbd3942db5a935216c57747d911ffd0ec8e46be33ce7c13598778790c58893e`
 
 | Operation | Parameters (`?` = optional) |
 |---|---|
@@ -165,6 +174,7 @@ SHA-256: `6b115648024903f6e8799581d494c944426cdb965a181b029620ad8157b0923b`
 | `setComponentProps` | `selector`, `props`, `opId?` |
 | `attachDisplayNode` | `selector`, `atIndex`, `node`, `opId?` |
 | `detachDisplayNode` | `selector`, `opId?` |
+| `moveDisplayNode` | `selector`, `toIndex`, `opId?` |
 | `addController` | `selector`, `controller`, `opId?` |
 | `updateController` | `selector`, `controller`, `opId?` |
 | `removeController` | `selector`, `opId?` |
@@ -186,6 +196,9 @@ SHA-256: `6b115648024903f6e8799581d494c944426cdb965a181b029620ad8157b0923b`
 | `getSession` | `openfairygui_backend_get_session` | `sessionId` | `true` |
 | `getProjectOutline` | `openfairygui_backend_get_project_outline` | `sessionId` | `true` |
 | `queryEntity` | `openfairygui_backend_query_entity` | `sessionId`, `target` | `true` |
+| `queryEntities` | `openfairygui_backend_query_entities` | `sessionId`, `targets` | `true` |
+| `queryDisplayNodes` | `openfairygui_backend_query_display_nodes` | `sessionId`, `selector`, `filter?`, `limit?` | `true` |
+| `searchDisplayNodes` | `openfairygui_backend_search_display_nodes` | `sessionId`, `packageId?`, `filter?`, `limit?` | `true` |
 | `readSessionState` | `openfairygui_backend_read_session_state` | `sessionId`, `expectedRevision?` | `true` |
 | `readResourceBytes` | `openfairygui_backend_read_resource_bytes` | `sessionId`, `expectedRevision`, `selector` | `true` |
 | `validateSession` | `openfairygui_backend_validate_session` | `sessionId` | `true` |
@@ -194,18 +207,21 @@ SHA-256: `6b115648024903f6e8799581d494c944426cdb965a181b029620ad8157b0923b`
 | `saveSession` | `openfairygui_backend_save_session` | `sessionId`, `expectedRevision?`, `targetPath?`, `force?`, `mode?` | `false` |
 | `materializeSession` | `openfairygui_backend_materialize_session` | `sessionId`, `expectedRevision?`, `mode?`, `reason?` | `false` |
 | `closeSession` | `openfairygui_backend_close_session` | `sessionId` | `false` |
-| `getEvents` | `openfairygui_backend_get_events` | `sessionId`, `after?`, `limit?` | `true` |
-| `getCacheSnapshot` | `openfairygui_backend_get_cache_snapshot` | `sessionId` | `true` |
-| `refreshCache` | `openfairygui_backend_refresh_cache` | `sessionId`, `reason?` | `false` |
 
 | CLI command | Installed output schema |
 |---|---|
 | `publish` | `cli/publish` |
 | `validate` | `cli/validate` |
+| `prune` | `cli/prune` |
+| `rename` | `cli/rename` |
 | `restore` | `cli/restore` |
+| `tx` | `cli/tx` |
+| `tx preflight` | `cli/tx preflight` |
+| `tx apply` | `cli/tx apply` |
 | `ofgui` | `cli/ofgui` |
 | `docs` | `cli/docs` |
 | `inspect` | `cli/inspect` |
+| `codegen` | `cli/codegen` |
 | `doctor` | `cli/doctor` |
 | `backend-capabilities` | `cli/backend-capabilities` |
 | `docs ls` | `cli/docs ls` |
@@ -216,3 +232,9 @@ SHA-256: `6b115648024903f6e8799581d494c944426cdb965a181b029620ad8157b0923b`
 <!-- contracts:end -->
 
 Unsupported TypeScript constructs fail generation instead of becoming arbitrary payloads. New methods must appear in both Backend capabilities and MCP metadata; operations come directly from the Core union. After editing, run `pnpm contracts:generate` and `pnpm check:ci`. See the [development guide](./development.md) for verification scope.
+
+One-shot CLI transactions: `ofgui tx preflight <project> --ops ops.json --expected-revision 0 --json` previews; `ofgui tx apply <project> --ops ops.json --expected-revision 0 --json` previews, applies, fully validates, saves and closes under one lock. Each invocation starts a fresh session at revision 0; a prior command revision is not a disk version token. Use Backend/MCP for persistent sessions. Failed validation prevents saving; exit discards in-memory edits. Save recovery paths remain in result.save. MCP uses base64 for both binary input and output fields, and complete results remain in structuredContent.backendResult.
+
+Failed MCP calls include a bounded text summary of the primary error code, message and nested diagnostic codes for clients that omit structured errors; the complete result remains in `structuredContent.backendResult`.
+
+Labels and Label component instances use inputSettings for the full input override: null means no input block; an object retains nullable promptText/restrict, maxLength, keyboardType and password. getInstancePromptText/setInstancePromptText are convenience accessors over this formal object.

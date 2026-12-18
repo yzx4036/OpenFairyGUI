@@ -2,9 +2,9 @@
 
 Backend 自有错误由 Backend 定义；事务错误与 support issue 来自 Core，工程读取/验证诊断来自 Core 的 `ProjectDiagnosticCode`。Functions 编排和 MCP 透传不改变这些归属。`meta.diagnostics` 和事件诊断保留原有 `code`、`severity`、路径和操作定位；Core 错误与验证报告正文不被改写。
 
-`BackendDiagnostic.code` 由 Backend 错误、Core 事务错误/support issue、Core 工程验证码的正式联合类型约束；当前 102 个唯一码全部有指引。`contracts:check` 对照这些事实源拒绝遗漏、重复、未知码和错误归属。目录的 `owners` 列出同名码的全部正式来源，响应的 `owner` 保留实际来源；例如 `invalid_uam` 同时用于事务和工程验证。
+`BackendDiagnostic.code` 由 Backend 错误、Core 事务错误/support issue、Core 工程验证码的正式联合类型约束；全部正式唯一码都有指引。`contracts:check` 对照这些事实源拒绝遗漏、重复、未知码和错误归属。目录的 `owners` 列出同名码的全部正式来源，响应的 `owner` 保留实际来源；例如 `invalid_uam` 同时用于事务和工程验证。
 
-正式诊断增加 `owner`、`docsUri`、`remediation { kind, message, read? }`。不在类型契约中的宿主输入若出现未知码，仍保留原错误，不承诺恢复指引。capability schema 为 9，`manifest.diagnostics.recoveryGuides` 为 `all-formal-codes`，`automaticRepair` 为 false。CLI 进程错误由独立的 [CLI 输出契约](./contracts.md#cli-机器输出)约束，不冒充 Backend 诊断。
+正式诊断增加 `owner`、`docsUri`、`remediation { kind, message, read? }`。不在类型契约中的宿主输入若出现未知码，仍保留原错误，不承诺恢复指引。当前 capability schema 声明 `manifest.diagnostics.recoveryGuides` 为 `all-formal-codes`，`automaticRepair` 为 false。CLI 进程错误由独立的 [CLI 输出契约](./contracts.md#cli-机器输出)约束，不冒充 Backend 诊断。
 
 `read` 仅是可执行的只读起点：`getProjectOutline({ sessionId })`。MCP 对应 `openfairygui_backend_get_project_outline`，方法映射见[契约指南](./contracts.md)。随后通过精确查询读取实际属性并重新规划；不能只替换 `expectedRevision` 重发原事务。预演不预留 revision，保存仍独立检查。
 
@@ -13,6 +13,8 @@ Backend 自有错误由 Backend 定义；事务错误与 support issue 来自 Co
 SDK：`getBackendDiagnosticCatalog()` / `getBackendDiagnosticGuide(code)`。MCP：读取 `openfairygui://docs/diagnostics` 或以下逐码 URI；未知 code 明确报错。指南均为建议，不执行任何操作。
 
 `revise-operation` 用于正式 payload、冲突、引用与不支持的编辑；先读 schema 和当前实体再规划，不能删除数据来绕过错误。无变化应报告已满足，写入失败必须保留 dirty 状态并检查实际文件，锁冲突不得删除活跃锁；目录覆盖不等于这些情况可以自动修复。
+
+事务载荷结构在任何领域检查之前按操作 schema 逐字段检查：`path` 指向具体字段，例如 `operations[0].node.position.x`，诊断码属于载荷所属领域，例如 `invalid_display_node_payload`、`invalid_component_payload`。载荷自身的未知 `kind` 仍为 `unsupported_display_node_kind` / `unsupported_resource_kind`，`setDisplayNodeProps` 未声明的属性仍为 `unsupported_display_node_field`。批次中出现结构问题时只报告结构问题；修正后再预检以获得取值与引用诊断。
 
 ## 完整正式诊断目录
 
@@ -195,13 +197,21 @@ URI: `openfairygui://docs/diagnostics/decode_capability_unavailable`
 
 Validation is incomplete, not passed. Inspect whether source bytes are unloaded or a decoder is unavailable. Ask the host to hydrate sources or provide the required decoder (Node image validation uses optional Sharp), then validate again. Do not install dependencies or change the project automatically.
 
+### session_limit_exceeded
+
+Owners: `backend` · Recovery: `host-action`
+
+URI: `openfairygui://docs/diagnostics/session_limit_exceeded`
+
+Close sessions you opened and no longer need with closeSession, then retry. Do not close sessions owned by another task or host; ask the host to raise maxSessions if more concurrent projects are required.
+
 ### session_id_conflict
 
 Owners: `backend` · Recovery: `host-action`
 
 URI: `openfairygui://docs/diagnostics/session_id_conflict`
 
-Use getSession to inspect the existing session. Reuse it only for the intended project, or choose a new session ID; do not close another owner\u0027s session to make room.
+Use getSession to inspect the existing session. Reuse it only for the intended project, or choose a new session ID; do not close another owner's session to make room.
 
 ### lock_conflict
 
@@ -210,14 +220,6 @@ Owners: `backend` · Recovery: `host-action`
 URI: `openfairygui://docs/diagnostics/lock_conflict`
 
 Another owner holds the project lock. Preserve unsaved work and ask that owner to close its session, then explicitly reopen. Never remove a live lock, force-close a peer, or bypass locking.
-
-### event_cursor_invalid
-
-Owners: `backend` · Recovery: `refresh-and-replan`
-
-URI: `openfairygui://docs/diagnostics/event_cursor_invalid`
-
-Read the error and getEvents cursor bounds. Request a fresh bounded event page without the invalid cursor and refresh the current outline before replanning; missing retained history is not evidence that nothing changed.
 
 ### corrupt_source
 
@@ -234,6 +236,14 @@ Owners: `core.transaction` · Recovery: `revise-operation`
 URI: `openfairygui://docs/diagnostics/unsupported_operation`
 
 Read the operation schema, capabilities and reported target kind/field. Stop unsupported work or replan using supported operations with equivalent intended semantics. Never silently drop fields or objects to make a transaction pass.
+
+### invalid_operation_payload
+
+Owners: `core.transaction` · Recovery: `revise-operation`
+
+URI: `openfairygui://docs/diagnostics/invalid_operation_payload`
+
+Inspect the diagnostic path and current operation schema or UAM issues. Correct values, required fields and indices against exact queried entities, then preflight. Do not invent defaults or coerce away invalid data.
 
 ### transaction_unsupported
 
@@ -418,6 +428,14 @@ Owners: `core.transaction` · Recovery: `revise-operation`
 URI: `openfairygui://docs/diagnostics/invalid_resource_payload`
 
 Inspect the diagnostic path and current operation schema or UAM issues. Correct values, required fields and indices against exact queried entities, then preflight. Do not invent defaults or coerce away invalid data.
+
+### projection_failed
+
+Owners: `core.transaction` · Recovery: `host-action`
+
+URI: `openfairygui://docs/diagnostics/projection_failed`
+
+Transaction projection failed. Inspect the project and operation batch; no successful support decision is available and no change has been applied.
 
 ### invalid_resource_bytes
 
@@ -793,7 +811,7 @@ Owners: `backend` · Recovery: `host-action`
 
 URI: `openfairygui://docs/diagnostics/uam_fidelity_unsupported`
 
-Read capability/error details. Ask the host to provide the required filesystem, decoder or complete UAM adapter. Preserve the session and unsaved work; do not substitute a lossy path or bypass checks.
+Inspect uamFidelityReport on the session snapshot or error.fidelityReport and meta.diagnostics for the failure reason and differing project paths. Preserve the session and unsaved work; do not substitute a lossy save path or bypass fidelity checks.
 
 ### save_partial_failure
 
@@ -835,3 +853,9 @@ URI: `openfairygui://docs/diagnostics/execution_failure`
 
 Inspect the execution/cache failure and current session/revision. Preserve sources and unsaved work and report the cause to the host. Replan after resolution; failed execution or cache work is not a completed edit.
 <!-- diagnostics:end -->
+
+<!-- product-facts:start -->
+Package: `0.10.0` · Backend contract: `4.0.0` · Capability schema: `18`
+
+Operations: 42 · Backend methods: 17 · CLI commands: 19 · Diagnostic codes: 104
+<!-- product-facts:end -->

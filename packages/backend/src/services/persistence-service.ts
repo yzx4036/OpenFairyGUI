@@ -18,12 +18,11 @@ import type {
 	SessionStaleWriteError,
 	UamFidelityUnsupportedError,
 } from '../runtime/contracts.js';
-import type { CacheService } from './cache-service.js';
 import { type BackendContext, type BackendSessionState, failure, success } from './context.js';
-import type { EventService } from './event-service.js';
 import type { SessionOperationQueue } from './session-operation-queue.js';
 import { createSessionNotFoundError, createStaleWriteError, toSessionSnapshot } from './session-utils.js';
 import { writeSessionProject } from './session-project-writer.js';
+import { createUamFidelityDiagnostics, formatUamFidelityUnsupportedMessage } from './uam-fidelity.js';
 
 function createCapabilityUnavailableError(message: string): BackendCapabilityUnavailableError {
 	return {
@@ -35,11 +34,13 @@ function createCapabilityUnavailableError(message: string): BackendCapabilityUna
 }
 
 function createUamFidelityUnsupportedError(session: BackendSessionState): UamFidelityUnsupportedError {
+	const report = session.uamFidelityReport;
 	return {
 		code: 'uam_fidelity_unsupported',
-		message: 'The source project contains formal properties that the current UAM cannot preserve.',
+		message: formatUamFidelityUnsupportedMessage(report),
 		sessionId: session.sessionId,
 		canonicalPathKey: session.canonicalPathKey,
+		...(report ? { fidelityReport: structuredClone(report) } : {}),
 	};
 }
 
@@ -56,7 +57,6 @@ function validationDiagnostics(sessionProject: Parameters<typeof validateUamProj
 
 function toMaterializeSnapshot(
 	session: BackendSessionState,
-	capabilities: Parameters<typeof toSessionSnapshot>[1],
 	input: {
 		reason?: string;
 		writtenPaths: string[];
@@ -65,7 +65,7 @@ function toMaterializeSnapshot(
 	},
 ): MaterializeSessionSnapshot {
 	return {
-		...toSessionSnapshot(session, capabilities),
+		...toSessionSnapshot(session),
 		mode: 'fullProject',
 		reason: input.reason,
 		materializeRevision: session.revision,
@@ -87,7 +87,9 @@ function storageCanonicalTarget(input: NonNullable<MaterializeSessionInput['stor
 		fileSystem: input.fileSystem,
 		fairyPath: input.fairyPath,
 		canonicalProjectPath,
-		canonicalPathKey: input.canonicalPathKey ?? normalizeComparablePath(canonicalProjectPath),
+		canonicalPathKey:
+			input.canonicalPathKey ??
+			normalizeComparablePath(canonicalProjectPath, input.fileSystem.caseSensitivePaths),
 	};
 }
 
@@ -96,8 +98,6 @@ export class PersistenceService {
 		private readonly context: Pick<BackendContext, 'capabilities'> & {
 			sessions: Pick<BackendContext['sessions'], 'get' | 'reserve'>;
 		},
-		private readonly cacheService: CacheService,
-		private readonly eventService: EventService,
 		private readonly sessionOperations: SessionOperationQueue,
 	) {}
 
@@ -134,20 +134,6 @@ export class PersistenceService {
 	private finishSuccessfulSave(session: BackendSessionState): void {
 		session.lastSavedRevision = session.revision;
 		session.dirty = false;
-		const cacheEntry = this.cacheService.refreshSession(session);
-		this.eventService.emit({
-			kind: 'save.completed',
-			sessionId: session.sessionId,
-			canonicalPathKey: session.canonicalPathKey,
-			revision: session.revision,
-		});
-		this.eventService.emit({
-			kind: 'cache.updated',
-			sessionId: session.sessionId,
-			canonicalPathKey: session.canonicalPathKey,
-			revision: session.revision,
-			cacheRevision: cacheEntry.revision,
-		});
 	}
 
 	private async saveSessionExclusive(
@@ -177,7 +163,7 @@ export class PersistenceService {
 				'authoring',
 				startedAt,
 				createCapabilityUnavailableError('saveSession requires an injected BackendFileSystem adapter.'),
-				toSessionSnapshot(session, this.context.capabilities),
+				toSessionSnapshot(session),
 				{
 					sessionId: session.sessionId,
 					revision: session.revision,
@@ -189,7 +175,7 @@ export class PersistenceService {
 				'authoring',
 				startedAt,
 				createStaleWriteError(session, input.expectedRevision),
-				toSessionSnapshot(session, this.context.capabilities),
+				toSessionSnapshot(session),
 				{
 					sessionId: session.sessionId,
 					revision: session.revision,
@@ -198,48 +184,65 @@ export class PersistenceService {
 		}
 		const targetViolation = await validateSaveTarget(fileSystem, session.fairyPath, input.targetPath);
 		if (targetViolation) {
-			return failure(
-				'authoring',
-				startedAt,
-				targetViolation,
-				toSessionSnapshot(session, this.context.capabilities),
-				{
-					sessionId: session.sessionId,
-					revision: session.revision,
-				},
-			);
+			return failure('authoring', startedAt, targetViolation, toSessionSnapshot(session), {
+				sessionId: session.sessionId,
+				revision: session.revision,
+			});
 		}
 		if (!session.dirty) {
-			return success('authoring', startedAt, toSessionSnapshot(session, this.context.capabilities), {
+			return success('authoring', startedAt, toSessionSnapshot(session), {
 				sessionId: session.sessionId,
 				revision: session.revision,
 			});
 		}
 		if (session.uamFidelity === 'unsupported') {
+			const error = createUamFidelityUnsupportedError(session);
+			return failure('authoring', startedAt, error, toSessionSnapshot(session), {
+				sessionId: session.sessionId,
+				revision: session.revision,
+				diagnostics: createUamFidelityDiagnostics(session.uamFidelityReport, error.message),
+			});
+		}
+
+		let document: ReturnType<typeof materializeUamProject>;
+		try {
+			document = materializeUamProject(session.project);
+		} catch (error) {
+			const message = error instanceof Error ? error.message : String(error);
+			const diagnosticsFromError: BackendDiagnostic[] = [
+				{
+					code: 'materialize_validation_failed',
+					message,
+					severity: 'error',
+					operationKind: 'saveSession',
+				},
+			];
 			return failure(
 				'authoring',
 				startedAt,
-				createUamFidelityUnsupportedError(session),
-				toSessionSnapshot(session, this.context.capabilities),
+				{
+					code: 'materialize_validation_failed',
+					message,
+					sessionId: session.sessionId,
+					canonicalPathKey: session.canonicalPathKey,
+					issueCount: diagnosticsFromError.length,
+					diagnostics: diagnosticsFromError,
+				},
+				toSessionSnapshot(session),
 				{
 					sessionId: session.sessionId,
 					revision: session.revision,
+					diagnostics: diagnosticsFromError,
 				},
 			);
 		}
 
 		const committedPaths: string[] = [];
 		const failedPaths: string[] = [];
-		this.eventService.emit({
-			kind: 'save.started',
-			sessionId: session.sessionId,
-			canonicalPathKey: session.canonicalPathKey,
-			revision: session.revision,
-		});
 		try {
-			await writeSessionProject({
+			const warnings = await writeSessionProject({
 				fileSystem,
-				document: materializeUamProject(session.project),
+				document,
 				fairyPath: session.fairyPath,
 				staleSourceFiles: [...session.pendingStaleSourceFiles.values()],
 				staleResourceFolders: [...session.pendingStaleResourceFolders.values()],
@@ -253,18 +256,12 @@ export class PersistenceService {
 			session.pendingStaleBranchDirectories.clear();
 			commitUamProjectSourcePaths(session.project);
 			this.finishSuccessfulSave(session);
-			return success('authoring', startedAt, toSessionSnapshot(session, this.context.capabilities), {
+			return success('authoring', startedAt, toSessionSnapshot(session), {
 				sessionId: session.sessionId,
 				revision: session.revision,
+				warnings,
 			});
 		} catch (error) {
-			this.cacheService.invalidateSession(session);
-			this.eventService.emit({
-				kind: 'save.failed',
-				sessionId: session.sessionId,
-				canonicalPathKey: session.canonicalPathKey,
-				revision: session.revision,
-			});
 			return failure(
 				'authoring',
 				startedAt,
@@ -277,10 +274,14 @@ export class PersistenceService {
 					lastSavedRevision: session.lastSavedRevision,
 					committedPaths,
 					failedPaths,
-					diskMayBePartiallyUpdated: !ProjectWriteTransactionError.is(error) || error.diskMayBePartiallyUpdated,
-					...(ProjectWriteTransactionError.is(error) && error.recoveryPaths.length ? { recoveryPaths: error.recoveryPaths } : {}),
+					diskMayBePartiallyUpdated: ProjectWriteTransactionError.is(error)
+						? error.diskMayBePartiallyUpdated
+						: committedPaths.length > 0 || failedPaths.length > 0,
+					...(ProjectWriteTransactionError.is(error) && error.recoveryPaths.length
+						? { recoveryPaths: error.recoveryPaths }
+						: {}),
 				},
-				toSessionSnapshot(session, this.context.capabilities),
+				toSessionSnapshot(session),
 				{
 					sessionId: session.sessionId,
 					revision: session.revision,
@@ -333,7 +334,7 @@ export class PersistenceService {
 				'authoring',
 				startedAt,
 				createStaleWriteError(session, input.expectedRevision),
-				toSessionSnapshot(session, this.context.capabilities),
+				toSessionSnapshot(session),
 				{
 					sessionId: session.sessionId,
 					revision: session.revision,
@@ -348,7 +349,7 @@ export class PersistenceService {
 				'authoring',
 				startedAt,
 				createCapabilityUnavailableError('materializeSession requires an injected BackendFileSystem adapter.'),
-				toSessionSnapshot(session, this.context.capabilities),
+				toSessionSnapshot(session),
 				{
 					sessionId: session.sessionId,
 					revision: session.revision,
@@ -357,42 +358,43 @@ export class PersistenceService {
 		}
 
 		const fairyPath = storageTarget?.fairyPath ?? session.fairyPath;
-		if (session.lockHeld && (fileSystem !== session.fileSystem || fairyPath !== session.fairyPath
-			|| (storageTarget && (storageTarget.canonicalPathKey !== session.canonicalPathKey
-				|| storageTarget.canonicalProjectPath !== session.canonicalProjectPath)))) {
-			return failure('authoring', startedAt, {
-				code: 'path_policy_violation',
-				message: 'A locked file-backed session must keep its opened storage binding.',
-				policy: 'save_target',
-				attemptedPath: fairyPath,
-				allowedPath: session.fairyPath,
-			}, toSessionSnapshot(session, this.context.capabilities), { sessionId: session.sessionId, revision: session.revision });
+		if (
+			session.lockHeld &&
+			(fileSystem !== session.fileSystem ||
+				fairyPath !== session.fairyPath ||
+				(storageTarget &&
+					(storageTarget.canonicalPathKey !== session.canonicalPathKey ||
+						storageTarget.canonicalProjectPath !== session.canonicalProjectPath)))
+		) {
+			return failure(
+				'authoring',
+				startedAt,
+				{
+					code: 'path_policy_violation',
+					message: 'A locked file-backed session must keep its opened storage binding.',
+					policy: 'save_target',
+					attemptedPath: fairyPath,
+					allowedPath: session.fairyPath,
+				},
+				toSessionSnapshot(session),
+				{ sessionId: session.sessionId, revision: session.revision },
+			);
 		}
 		const targetViolation = await validateSaveTarget(fileSystem, fairyPath, input.targetPath);
 		if (targetViolation) {
-			return failure(
-				'authoring',
-				startedAt,
-				targetViolation,
-				toSessionSnapshot(session, this.context.capabilities),
-				{
-					sessionId: session.sessionId,
-					revision: session.revision,
-				},
-			);
+			return failure('authoring', startedAt, targetViolation, toSessionSnapshot(session), {
+				sessionId: session.sessionId,
+				revision: session.revision,
+			});
 		}
 
 		if (session.uamFidelity === 'unsupported') {
-			return failure(
-				'authoring',
-				startedAt,
-				createUamFidelityUnsupportedError(session),
-				toSessionSnapshot(session, this.context.capabilities),
-				{
-					sessionId: session.sessionId,
-					revision: session.revision,
-				},
-			);
+			const error = createUamFidelityUnsupportedError(session);
+			return failure('authoring', startedAt, error, toSessionSnapshot(session), {
+				sessionId: session.sessionId,
+				revision: session.revision,
+				diagnostics: createUamFidelityDiagnostics(session.uamFidelityReport, error.message),
+			});
 		}
 
 		const diagnostics = validationDiagnostics(session.project);
@@ -405,7 +407,7 @@ export class PersistenceService {
 				issueCount: diagnostics.length,
 				diagnostics,
 			};
-			return failure('authoring', startedAt, error, toSessionSnapshot(session, this.context.capabilities), {
+			return failure('authoring', startedAt, error, toSessionSnapshot(session), {
 				sessionId: session.sessionId,
 				revision: session.revision,
 				diagnostics,
@@ -435,7 +437,7 @@ export class PersistenceService {
 					issueCount: diagnosticsFromError.length,
 					diagnostics: diagnosticsFromError,
 				},
-				toSessionSnapshot(session, this.context.capabilities),
+				toSessionSnapshot(session),
 				{
 					sessionId: session.sessionId,
 					revision: session.revision,
@@ -449,20 +451,14 @@ export class PersistenceService {
 		const skippedPaths: string[] = [];
 		const reservation = storageTarget ? this.context.sessions.reserve(session.sessionId, storageTarget) : null;
 		if (reservation && 'code' in reservation) {
-			return failure('authoring', startedAt, reservation, toSessionSnapshot(session, this.context.capabilities), {
+			return failure('authoring', startedAt, reservation, toSessionSnapshot(session), {
 				sessionId: session.sessionId,
 				revision: session.revision,
 			});
 		}
-		this.eventService.emit({
-			kind: 'save.started',
-			sessionId: session.sessionId,
-			canonicalPathKey: storageTarget?.canonicalPathKey ?? session.canonicalPathKey,
-			revision: session.revision,
-		});
 		try {
 			const isSessionStorageTarget = fileSystem === session.fileSystem && fairyPath === session.fairyPath;
-			await writeSessionProject({
+			const warnings = await writeSessionProject({
 				fileSystem,
 				document,
 				fairyPath,
@@ -474,6 +470,7 @@ export class PersistenceService {
 				writtenPaths,
 				failedPaths,
 			});
+			const bindsSessionStorage = isSessionStorageTarget || storageTarget !== null || !session.fileSystem;
 			if (isSessionStorageTarget) {
 				session.pendingStaleSourceFiles.clear();
 				session.pendingStaleResourceFolders.clear();
@@ -484,13 +481,16 @@ export class PersistenceService {
 				session.pendingStaleResourceFolders.clear();
 				session.pendingStaleBranchDirectories.clear();
 			}
-			if (isSessionStorageTarget || storageTarget) commitUamProjectSourcePaths(session.project);
+			if (!session.fileSystem && !storageTarget) {
+				session.fileSystem = fileSystem;
+			}
+			if (bindsSessionStorage) commitUamProjectSourcePaths(session.project);
 			reservation?.commit(session);
-			this.finishSuccessfulSave(session);
+			if (bindsSessionStorage) this.finishSuccessfulSave(session);
 			return success(
 				'authoring',
 				startedAt,
-				toMaterializeSnapshot(session, this.context.capabilities, {
+				toMaterializeSnapshot(session, {
 					reason: input.reason,
 					writtenPaths,
 					skippedPaths,
@@ -499,6 +499,7 @@ export class PersistenceService {
 				{
 					sessionId: session.sessionId,
 					revision: session.revision,
+					warnings,
 				},
 			);
 		} catch (error) {
@@ -511,14 +512,6 @@ export class PersistenceService {
 					operationKind: 'materializeSession',
 				},
 			];
-			this.cacheService.invalidateSession(session);
-			this.eventService.emit({
-				kind: 'save.failed',
-				sessionId: session.sessionId,
-				canonicalPathKey: session.canonicalPathKey,
-				revision: session.revision,
-				diagnostics: diagnosticsFromError,
-			});
 			return failure(
 				'authoring',
 				startedAt,
@@ -533,10 +526,13 @@ export class PersistenceService {
 					failedPaths,
 					skippedPaths,
 					diagnostics: diagnosticsFromError,
-					diskMayBePartiallyUpdated: !ProjectWriteTransactionError.is(error) || error.diskMayBePartiallyUpdated,
-					...(ProjectWriteTransactionError.is(error) && error.recoveryPaths.length ? { recoveryPaths: error.recoveryPaths } : {}),
+					diskMayBePartiallyUpdated:
+						!ProjectWriteTransactionError.is(error) || error.diskMayBePartiallyUpdated,
+					...(ProjectWriteTransactionError.is(error) && error.recoveryPaths.length
+						? { recoveryPaths: error.recoveryPaths }
+						: {}),
 				},
-				toSessionSnapshot(session, this.context.capabilities),
+				toSessionSnapshot(session),
 				{
 					sessionId: session.sessionId,
 					revision: session.revision,

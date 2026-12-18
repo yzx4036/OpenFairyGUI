@@ -1,6 +1,6 @@
 {
 	"name": "@openfairygui/cli",
-	"version": "0.6.3",
+	"version": "0.10.0",
 	"description": "FairyGUI Headless Authoring SDK — command-line interface.",
 	"author": "OpenFairyGUI Contributors",
 	"license": "MIT",
@@ -22,12 +22,12 @@
 		"openfairygui": "bin/cli.cjs"
 	},
 	"scripts": {
-		"build": "tsdown src/cli.ts --format esm --platform node --no-dts --external sharp --external jiti"
+		"build": "tsdown",
+		"build:watch": "tsdown --watch"
 	},
 	"files": [
 		"dist/",
-		"bin/",
-		"src/"
+		"bin/"
 	],
 	"keywords": [
 		"fairygui",
@@ -38,16 +38,13 @@
 		"publish",
 		"restore"
 	],
-	"devDependencies": {
-		"@openfairygui/core": "workspace:*",
-		"@openfairygui/functions": "workspace:*"
-	},
 	"dependencies": {
 		"@openfairygui/backend": "workspace:*",
-		"commander": "^14.0.2",
-		"jiti": "^2.7.0"
+		"@openfairygui/core": "workspace:*",
+		"@openfairygui/functions": "workspace:*",
+		"commander": "^14.0.2"
 	},
 	"optionalDependencies": {
-		"sharp": ">=0.33.0"
+		"sharp": "^0.35.5"
 	}
 }

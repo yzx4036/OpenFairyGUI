@@ -5,8 +5,8 @@
 ## 公共验证步骤
 
 ```bash
-pnpm check:fast --base origin/next --list
-pnpm check:fast --base origin/next
+pnpm check:fast --base origin/main --list
+pnpm check:fast --base origin/main
 ```
 
 把两次命令的 base 都换成实际目标分支。选择计划会包含下游和文档审查提示；快速检查不是完整回归。普通文档修改用 `pnpm docs:check`；大范围修改、包级指引要求或完整 CI 复现用 `pnpm check:ci`，不必先重复运行快速检查。修改公开类型、MCP 元数据、逐码指引或随包文档后，先运行 `pnpm contracts:generate`，再验证漂移。不要手改生成快照、dist 或 API 页面。以下测试文件是定位入口，不替代影响映射选出的其他测试。
@@ -20,7 +20,7 @@ pnpm check:fast --base origin/next
 ## 增加 UAM operation
 
 1. 从 `packages/core/src/uam/transaction-contracts.ts` 定义正式输入与 selector，检查 `model.ts` 的支持范围；复用同类操作，不增加 MCP 专属事务语法。
-2. 从稳定门面 `transaction.ts` 追踪到 `transaction-preflight.ts` 和现有 UAM-native / Document 执行路径（`transaction-uam-apply.ts`、`transaction-document-apply.ts`），只修改实际涉及的路径。预校验按职责定位 `packages/core/src/uam/preflight/` 的 settings、display、behaviors、resources、resource-folders；同批结构投影归 lifecycle，最终引用检查归 projected-state。必须保留失败不修改输入、sourceBytes、批次顺序、诊断顺序与引用约束；支持检查不能冒充完整执行预演。
+2. 从稳定门面 `transaction.ts` 追踪到 `transaction-preflight.ts` 和现有 UAM-native / Document 执行路径（`transaction-uam-apply.ts`、`transaction-document-apply.ts`），只修改实际涉及的路径。新增或修改操作字段时同步 `preflight/operation-shape.ts` 的外形表（类型检查会拒绝遗漏），快照载荷字段使用对应领域的诊断码；修改 UAM 模型或操作类型后运行 `pnpm contracts:generate` 更新生成的载荷结构表；预校验按职责定位 `packages/core/src/uam/preflight/` 的 settings、display、behaviors、resources、resource-folders；同批结构投影归 lifecycle，最终引用检查归 projected-state。必须保留失败不修改输入、sourceBytes、批次顺序、诊断顺序与引用约束；支持检查不能冒充完整执行预演。
 3. 参考 `packages/core/test/uam-transaction-support.test.ts`、`uam-transaction-apply.test.ts`、`uam-transaction-lifecycle.test.ts` 验证成功、非法 selector、同批依赖与原子失败。新增诊断同时维护 Core 类型及 `packages/backend/src/diagnostics.ts` 的归属/恢复指引。生成[契约](./contracts.md)，再检查 Backend 预演、保存重读和 MCP wire bytes。
 
 ## 增加 Backend 方法
@@ -32,8 +32,10 @@ pnpm check:fast --base origin/next
 ## 增加或调整 MCP 工具
 
 1. 先确认 Backend 已拥有该方法。修改 `packages/mcp/src/tool-metadata.ts` 的方法映射、读写/破坏性注解、宿主字段排除和输入预算；在 `tool-handler.ts` 沿既有分发路径接入。`tool-definitions.ts` 只组装生成 schema，不手写 operation union 或宽泛输出类型。
-2. 运行契约生成与漂移检查；必要时同步 resources/prompts。读写注解不授予授权，不得放宽 roots、revision 或字节预算；MCP 不获得 publish/restore 宿主执行权。
+2. 运行契约生成与漂移检查；必要时同步 resources/prompts。读写注解不授予授权，不得放宽 roots、revision 或字节预算；Backend 映射不获得 publish/restore 执行权；独立发布工具仅调用显式注入并负责授权的宿主回调。
 3. 参考 `packages/mcp/test/backend-tool-mapping.integration.test.ts`、`contract-schemas.integration.test.ts`、`stdio-smoke.integration.test.ts` 检查发现、无效参数、结构化错误和真实调用。用[公开 stdio 示例与 tarball 消费者](./examples.md)验证安装入口；stdout 仅承载协议，不假设 HTTP 端口。
+
+MCP 默认握手给出文档 → outline → query → preflight → apply → validate → save → close 的顺序。`openfairygui_docs_read` 供只支持工具的客户端读取安装语料。正式二进制输入与输出均采用 base64 编码，文本仅给摘要。显式注入 `publish` 回调才注册 `openfairygui_host_publish`，路径授权、输出范围和插件策略归宿主；默认 stdio 不开启发布。
 
 ## 排查发布与受限恢复
 

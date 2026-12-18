@@ -1,19 +1,63 @@
 import type { Document, Package, Sprite, ImageResource, FontResource, MovieClipResource } from '@openfairygui/core';
 import type { RestoreFileSystem, RestoreExecutionOptions } from '../restore.js';
+import { usesClockwiseAtlasRotation } from '../utils.js';
 import { isSyntheticFontGlyphImage, serializeFont } from './font.js';
 import { serializeMovieClip } from './movie-clip.js';
 import {
 	resourceFileName,
 	resourcePublishedFileName,
 	imageFileName,
+	fileBaseName,
 	sourceFileCandidates,
 	resolvePackageSourceFile,
 	resourceOutputPath,
 } from './resource-paths.js';
+import { isLooseRestoreImage } from './skeleton.js';
 
 interface SpriteLookupEntry {
 	sourceAtlas: string;
+	alphaSourcePath: string | null;
 	sprite: Sprite;
+}
+
+function inferBinaryPackageName(fileName: string): string {
+	if (/_fui\.bytes$/i.test(fileName)) return fileName.replace(/_fui\.bytes$/i, '');
+	if (/\.fui$/i.test(fileName)) return fileName.replace(/\.fui$/i, '');
+	return fileName.replace(/\.bin$/i, '');
+}
+
+function resolvePackageClockwiseRotation(pkg: Package, options: RestoreExecutionOptions): boolean {
+	const pkgNames = new Set([pkg.getName(), pkg.getPublishName()].filter(Boolean));
+	const matchedBinary = options.binaryPaths.find((binaryPath) =>
+		pkgNames.has(inferBinaryPackageName(fileBaseName(binaryPath))),
+	);
+	if (matchedBinary && /_fui\.bytes$/i.test(fileBaseName(matchedBinary))) {
+		return false;
+	}
+	if (options.projectType !== undefined) {
+		return usesClockwiseAtlasRotation(options.projectType);
+	}
+	if (matchedBinary && /\.bin$/i.test(fileBaseName(matchedBinary))) {
+		return true;
+	}
+	return false;
+}
+
+function insertAlphaSuffix(fileName: string): string {
+	const normalized = fileName.replace(/\\/g, '/');
+	const lastSlash = normalized.lastIndexOf('/');
+	const lastDot = normalized.lastIndexOf('.');
+	if (lastDot <= lastSlash) return `${fileName}!a`;
+	return `${fileName.slice(0, lastDot)}!a${fileName.slice(lastDot)}`;
+}
+
+async function resolveAlphaAtlasFile(
+	fs: RestoreFileSystem,
+	pkg: Package,
+	sourceDir: string,
+	atlasFile: string,
+): Promise<string | null> {
+	return resolvePackageSourceFile(fs, sourceDir, pkg, sourceFileCandidates(pkg, insertAlphaSuffix(atlasFile)));
 }
 
 const TRANSPARENT_PNG_1X1 = Uint8Array.from([
@@ -33,8 +77,8 @@ export async function restoreAssets(
 	warnings: string[],
 ): Promise<void> {
 	for (const pkg of doc.getRoot().listPackages()) {
-		await restoreAtlasImages(fs, pkg, options);
-		await writeGeneratedResources(fs, pkg, options, warnings);
+		const restoredImages = await restoreAtlasImages(fs, pkg, options, warnings);
+		await writeGeneratedResources(fs, pkg, options, warnings, restoredImages);
 		await copyLooseResources(fs, pkg, options, warnings);
 	}
 }
@@ -43,40 +87,64 @@ async function restoreAtlasImages(
 	fs: RestoreFileSystem,
 	pkg: Package,
 	options: RestoreExecutionOptions,
-): Promise<void> {
-	if (!options.cropImage) return;
+	warnings: string[],
+): Promise<Set<ImageResource>> {
+	const restoredImages = new Set<ImageResource>();
+	if (!options.cropImage) return restoredImages;
+	const clockwiseRotated = resolvePackageClockwiseRotation(pkg, options);
 	for (const atlas of pkg.listAtlases()) {
-		const sourceAtlas = await resolvePackageSourceFile(fs, options.sourceDir, pkg, sourceFileCandidates(pkg, atlas.getFile()));
+		const sourceAtlas = await resolvePackageSourceFile(
+			fs,
+			options.sourceDir,
+			pkg,
+			sourceFileCandidates(pkg, atlas.getFile()),
+		);
 		if (!sourceAtlas) {
 			throw new Error(
 				`Atlas image not found for package "${pkg.getName()}": ${sourceFileCandidates(pkg, atlas.getFile()).join(', ')}`,
 			);
 		}
+		const alphaSourcePath = await resolveAlphaAtlasFile(fs, pkg, options.sourceDir, atlas.getFile());
 		for (const sprite of atlas.listSprites()) {
 			const image = findImageResource(pkg, sprite.getItemId());
 			if (!image) continue;
-			if (sprite.getRectWidth() <= 0 || sprite.getRectHeight() <= 0) continue;
 			const outputPath = resourceOutputPath(fs, options.outputProjectPath, pkg, image, imageFileName(image));
+			if (sprite.getRectWidth() <= 0 || sprite.getRectHeight() <= 0) {
+				await fs.mkdir(fs.dirname(outputPath));
+				await fs.writeFileRaw(outputPath, TRANSPARENT_PNG_1X1);
+				restoredImages.add(image);
+				warnings.push(
+					`Zero-sized trimmed sprite restored as 1x1 transparent PNG in package "${pkg.getName()}": ${imageFileName(image)}`,
+				);
+				continue;
+			}
 			const imageWidth = image.getWidth() ?? 0;
 			const imageHeight = image.getHeight() ?? 0;
-			const spriteWidth = sprite.getRotated() ? sprite.getRectHeight() : sprite.getRectWidth();
-			const spriteHeight = sprite.getRotated() ? sprite.getRectWidth() : sprite.getRectHeight();
+			const rotated = sprite.getRotated();
+			const cropWidth = rotated && clockwiseRotated ? sprite.getRectHeight() : sprite.getRectWidth();
+			const cropHeight = rotated && clockwiseRotated ? sprite.getRectWidth() : sprite.getRectHeight();
+			const spriteWidth = rotated && !clockwiseRotated ? sprite.getRectHeight() : sprite.getRectWidth();
+			const spriteHeight = rotated && !clockwiseRotated ? sprite.getRectWidth() : sprite.getRectHeight();
 			await fs.mkdir(fs.dirname(outputPath));
 			await options.cropImage({
 				sourcePath: sourceAtlas,
+				alphaSourcePath: alphaSourcePath ?? undefined,
 				outputPath,
 				left: sprite.getRectX(),
 				top: sprite.getRectY(),
-				width: sprite.getRectWidth(),
-				height: sprite.getRectHeight(),
-				rotated: sprite.getRotated(),
+				width: cropWidth,
+				height: cropHeight,
+				rotated,
+				clockwiseRotated,
 				offsetX: sprite.getOffsetX(),
 				offsetY: sprite.getOffsetY(),
 				expectedWidth: Math.max(imageWidth, sprite.getOriginalWidth(), spriteWidth),
 				expectedHeight: Math.max(imageHeight, sprite.getOriginalHeight(), spriteHeight),
 			});
+			restoredImages.add(image);
 		}
 	}
+	return restoredImages;
 }
 
 async function copyLooseResources(
@@ -86,9 +154,9 @@ async function copyLooseResources(
 	warnings: string[],
 ): Promise<void> {
 	for (const resource of pkg.listResources()) {
-		const restoreAsLooseImage = resource.getExtras()?._restoreAsLooseImage === true;
+		const restoreAsLooseImage = isLooseRestoreImage(resource);
 		if (
-			!['SoundResource', 'MiscResource', 'SpineResource', 'DragonBonesResource'].includes(
+			!['SoundResource', 'MiscResource', 'SwfResource', 'SpineResource', 'DragonBonesResource'].includes(
 				resource.propertyType,
 			) &&
 			!restoreAsLooseImage
@@ -118,15 +186,21 @@ async function writeGeneratedResources(
 	pkg: Package,
 	options: RestoreExecutionOptions,
 	warnings: string[],
+	restoredImages: ReadonlySet<ImageResource>,
 ): Promise<void> {
+	let cachedSpriteLookup: Map<string, SpriteLookupEntry> | null = null;
+	const getSpriteLookup = async (): Promise<Map<string, SpriteLookupEntry>> => {
+		cachedSpriteLookup ??= await buildSpriteLookup(fs, pkg, options);
+		return cachedSpriteLookup;
+	};
 	for (const resource of pkg.listResources()) {
 		if (resource.propertyType === 'FontResource') {
 			await writeFontFile(fs, pkg, resource, options.outputProjectPath);
 		} else if (resource.propertyType === 'MovieClipResource') {
-			await writeMovieClipFile(fs, pkg, resource, options, warnings);
+			await writeMovieClipFile(fs, pkg, resource, options, warnings, getSpriteLookup);
 		}
 	}
-	await writeSyntheticFontGlyphImages(fs, pkg, options.outputProjectPath);
+	await writeSyntheticFontGlyphImages(fs, pkg, options.outputProjectPath, restoredImages);
 }
 
 async function writeFontFile(
@@ -151,6 +225,7 @@ async function writeMovieClipFile(
 	resource: MovieClipResource,
 	options: RestoreExecutionOptions,
 	warnings: string[],
+	getSpriteLookup: () => Promise<Map<string, SpriteLookupEntry>>,
 ): Promise<void> {
 	const fileName = resourceFileName(resource);
 	if (!/\.jta$/i.test(fileName)) return;
@@ -161,10 +236,16 @@ async function writeMovieClipFile(
 		return;
 	}
 
-	const sprites = await buildSpriteLookup(fs, pkg, options);
+	const clockwiseRotated = resolvePackageClockwiseRotation(pkg, options);
+	const sprites = await getSpriteLookup();
 	const textures: Uint8Array[] = [];
 	for (const [index, frame] of frames.entries()) {
-		const spriteEntry = sprites.get(frame.getSpriteId());
+		const spriteId = frame.getSpriteId();
+		if (!spriteId) {
+			textures.push(new Uint8Array(0));
+			continue;
+		}
+		const spriteEntry = sprites.get(spriteId);
 		if (!spriteEntry) {
 			warnings.push(
 				`MovieClip frame sprite not found for package "${pkg.getName()}": ${fileName} frame ${index}`,
@@ -176,18 +257,25 @@ async function writeMovieClipFile(
 			textures.push(new Uint8Array(0));
 			continue;
 		}
+		const rotated = sprite.getRotated();
+		const cropWidth = rotated && clockwiseRotated ? sprite.getRectHeight() : sprite.getRectWidth();
+		const cropHeight = rotated && clockwiseRotated ? sprite.getRectWidth() : sprite.getRectHeight();
+		const expectedWidth = rotated && !clockwiseRotated ? sprite.getRectHeight() : sprite.getRectWidth();
+		const expectedHeight = rotated && !clockwiseRotated ? sprite.getRectWidth() : sprite.getRectHeight();
 		textures.push(
 			await options.extractImage({
 				sourcePath: spriteEntry.sourceAtlas,
+				alphaSourcePath: spriteEntry.alphaSourcePath ?? undefined,
 				left: sprite.getRectX(),
 				top: sprite.getRectY(),
-				width: sprite.getRectWidth(),
-				height: sprite.getRectHeight(),
-				rotated: sprite.getRotated(),
+				width: cropWidth,
+				height: cropHeight,
+				rotated,
+				clockwiseRotated,
 				offsetX: 0,
 				offsetY: 0,
-				expectedWidth: sprite.getRotated() ? sprite.getRectHeight() : sprite.getRectWidth(),
-				expectedHeight: sprite.getRotated() ? sprite.getRectWidth() : sprite.getRectHeight(),
+				expectedWidth,
+				expectedHeight,
 			}),
 		);
 	}
@@ -201,9 +289,12 @@ async function writeSyntheticFontGlyphImages(
 	fs: RestoreFileSystem,
 	pkg: Package,
 	outputProjectPath: string,
+	restoredImages: ReadonlySet<ImageResource>,
 ): Promise<void> {
 	for (const resource of pkg.listResources()) {
 		if (resource.propertyType !== 'ImageResource' || !isSyntheticFontGlyphImage(resource)) continue;
+		// Preserve real glyph images already cropped from atlas sprites.
+		if (restoredImages.has(resource)) continue;
 		const fileName = resourceFileName(resource) || `${resource.getId() ?? 'glyph'}.png`;
 		const outputPath = resourceOutputPath(fs, outputProjectPath, pkg, resource, fileName);
 		await fs.mkdir(fs.dirname(outputPath));
@@ -218,14 +309,20 @@ async function buildSpriteLookup(
 ): Promise<Map<string, SpriteLookupEntry>> {
 	const sprites = new Map<string, SpriteLookupEntry>();
 	for (const atlas of pkg.listAtlases()) {
-		const sourceAtlas = await resolvePackageSourceFile(fs, options.sourceDir, pkg, sourceFileCandidates(pkg, atlas.getFile()));
+		const sourceAtlas = await resolvePackageSourceFile(
+			fs,
+			options.sourceDir,
+			pkg,
+			sourceFileCandidates(pkg, atlas.getFile()),
+		);
 		if (!sourceAtlas) {
 			throw new Error(
 				`Atlas image not found for package "${pkg.getName()}": ${sourceFileCandidates(pkg, atlas.getFile()).join(', ')}`,
 			);
 		}
+		const alphaSourcePath = await resolveAlphaAtlasFile(fs, pkg, options.sourceDir, atlas.getFile());
 		for (const sprite of atlas.listSprites()) {
-			sprites.set(sprite.getItemId(), { sourceAtlas, sprite });
+			sprites.set(sprite.getItemId(), { sourceAtlas, alphaSourcePath, sprite });
 		}
 	}
 	return sprites;

@@ -9,40 +9,52 @@ import {
 	remainingBytes,
 	type ComponentDisplayObject,
 } from './component-decoder-shared.js';
-import {
-	decodeChildBlock3,
-	decodeGearStatus,
-	readPathData,
-} from './component-decoder-transition-gear.js';
+import { decodeChildBlock3, decodeGearStatus, readPathData } from './component-decoder-transition-gear.js';
 
 function createDisplayObject(doc: Document, objectType: number, name: string): ComponentDisplayObject | null {
 	switch (objectType) {
-		case 0: return doc.createGImage(name);
-		case 1: return doc.createGMovieClip(name);
-		case 3: return doc.createGGraph(name);
-		case 4: return doc.createGLoader(name);
-		case 5: return doc.createGGroup(name);
-		case 6: return doc.createGTextField(name);
-		case 7: return doc.createGRichTextField(name);
-		case 8: return doc.createGTextInput(name);
-		case 9: return doc.createGComponent(name);
-		case 10: return doc.createGList(name);
-		case 11: return doc.createGLabel(name);
-		case 12: return doc.createGButton(name);
-		case 13: return doc.createGComboBox(name);
-		case 14: return doc.createGProgressBar(name);
-		case 15: return doc.createGSlider(name);
-		case 16: return doc.createGScrollBar(name);
-		case 17: return doc.createGTree(name);
-		case 18: return doc.createGLoader3D(name);
-		default: return null;
+		case 0:
+			return doc.createGImage(name);
+		case 1:
+			return doc.createGMovieClip(name);
+		case 3:
+			return doc.createGGraph(name);
+		case 4:
+			return doc.createGLoader(name);
+		case 5:
+			return doc.createGGroup(name);
+		case 6:
+			return doc.createGTextField(name);
+		case 7:
+			return doc.createGRichTextField(name);
+		case 8:
+			return doc.createGTextInput(name);
+		case 9:
+			return doc.createGComponent(name);
+		case 10:
+			return doc.createGList(name);
+		case 11:
+			return doc.createGLabel(name);
+		case 12:
+			return doc.createGButton(name);
+		case 13:
+			return doc.createGComboBox(name);
+		case 14:
+			return doc.createGProgressBar(name);
+		case 15:
+			return doc.createGSlider(name);
+		case 16:
+			return doc.createGScrollBar(name);
+		case 17:
+			return doc.createGTree(name);
+		case 18:
+			return doc.createGLoader3D(name);
+		default:
+			return null;
 	}
 }
 
-function decodeChildBlock0(
-	doc: Document,
-	childBuf: ByteBuffer,
-): ComponentDisplayObject | null {
+function decodeChildBlock0(doc: Document, childBuf: ByteBuffer): ComponentDisplayObject | null {
 	if (!childBuf.seek(0, 0) || remainingBytes(childBuf) < 33) return null;
 
 	const objectType = childBuf.getUint8();
@@ -81,11 +93,7 @@ function decodeChildBlock0(
 		const maxWidth = childBuf.getInt32();
 		const minHeight = childBuf.getInt32();
 		const maxHeight = childBuf.getInt32();
-		child
-			.setMinWidth(minWidth)
-			.setMaxWidth(maxWidth)
-			.setMinHeight(minHeight)
-			.setMaxHeight(maxHeight);
+		child.setMinWidth(minWidth).setMaxWidth(maxWidth).setMinHeight(minHeight).setMaxHeight(maxHeight);
 	}
 
 	if (childBuf.readBool() && remainingBytes(childBuf) >= 8) {
@@ -136,7 +144,21 @@ function decodeChildBlock0(
 	}
 
 	if (remainingBytes(childBuf) < 2) return child;
-	const blendModes = ['normal', 'none', 'add', 'multiply', 'screen', 'erase'] as const;
+	const blendModes = [
+		'normal',
+		'none',
+		'add',
+		'multiply',
+		'screen',
+		'erase',
+		'mask',
+		'below',
+		'off',
+		'one_oneminussrcalpha',
+		'custom1',
+		'custom2',
+		'custom3',
+	] as const;
 	child.setBlendMode(blendModes[childBuf.getUint8()] ?? 'normal');
 	const filter = childBuf.getUint8();
 	if (filter === 1 && remainingBytes(childBuf) >= 16) {
@@ -159,10 +181,7 @@ function decodeChildBlock0(
 	return child;
 }
 
-function decodeChildBlock1(
-	child: ComponentDisplayObject,
-	childBuf: ByteBuffer,
-): number {
+function decodeChildBlock1(child: ComponentDisplayObject, childBuf: ByteBuffer): number {
 	if (!childBuf.seek(0, 1) || remainingBytes(childBuf) < 4) return -1;
 	if ('setTooltips' in child && typeof child.setTooltips === 'function') {
 		(child as { setTooltips(v: string): void }).setTooltips(childBuf.readS() ?? '');
@@ -196,7 +215,9 @@ function decodeChildBlock4ComponentLike(
 	if (childBuf.version >= 2 && remainingBytes(childBuf) >= 2) {
 		const propertyOverrides = decodePropertyOverrides(childBuf);
 		if ('setPropertyOverrides' in child && typeof child.setPropertyOverrides === 'function') {
-			(child as { setPropertyOverrides(v: GComponentPropertyOverride[]): void }).setPropertyOverrides(propertyOverrides);
+			(child as { setPropertyOverrides(v: GComponentPropertyOverride[]): void }).setPropertyOverrides(
+				propertyOverrides,
+			);
 		}
 	}
 }
@@ -233,22 +254,18 @@ function decodeTextChildSpecific(child: ComponentDisplayObject, childBuf: ByteBu
 		.setSingleLine(childBuf.readBool());
 
 	if (childBuf.readBool() && remainingBytes(childBuf) >= 8) {
-		textChild
-			.setStrokeColor(readColorValue(childBuf, true))
-			.setStrokeSize(childBuf.getFloat32());
+		textChild.setStrokeColor(readColorValue(childBuf, true)).setStrokeSize(childBuf.getFloat32());
 	}
 
 	if (childBuf.readBool() && remainingBytes(childBuf) >= 12) {
-		textChild
-			.setShadowColor(readColorValue(childBuf, true))
-			.setShadowOffset({
-				x: childBuf.getFloat32(),
-				y: childBuf.getFloat32(),
-			});
+		textChild.setShadowColor(readColorValue(childBuf, true)).setShadowOffset({
+			x: childBuf.getFloat32(),
+			y: childBuf.getFloat32(),
+		});
 	}
 
 	if (childBuf.readBool()) {
-		// template vars, current writer does not emit payload
+		textChild.setTemplateVarsEnabled(true);
 	}
 
 	if (childBuf.version >= 3 && remainingBytes(childBuf) >= 13) {
@@ -263,9 +280,7 @@ function decodeTextChildSpecific(child: ComponentDisplayObject, childBuf: ByteBu
 function decodeListScrollPane(child: ComponentDisplayObject, childBuf: ByteBuffer): void {
 	if (!childBuf.seek(0, 7) || remainingBytes(childBuf) < 10) return;
 	const listLike = child as ReturnType<Document['createGList']> | ReturnType<Document['createGTree']>;
-	listLike
-		.setScrollType(childBuf.getUint8())
-		.setScrollBarDisplay(childBuf.getUint8());
+	listLike.setScrollType(childBuf.getUint8()).setScrollBarDisplay(childBuf.getUint8());
 	listLike.setScrollBarFlags(childBuf.getInt32());
 	if (childBuf.readBool() && remainingBytes(childBuf) >= 16) {
 		listLike.setScrollBarMargin([
@@ -305,9 +320,7 @@ function decodeListItemOverrides(
 	for (let index = 0; index < controllerOverrideCount && remainingBytes(buf) >= 4; index += 1) {
 		controllerParts.push(buf.readS() ?? '', buf.readS() ?? '');
 	}
-	const propertyOverrides = version >= 2 && remainingBytes(buf) >= 2
-		? decodePropertyOverrides(buf)
-		: [];
+	const propertyOverrides = version >= 2 && remainingBytes(buf) >= 2 ? decodePropertyOverrides(buf) : [];
 	return {
 		...(controllerParts.length > 0 ? { controllers: controllerParts.join(',') } : {}),
 		...(propertyOverrides.length > 0 ? { propertyOverrides } : {}),
@@ -333,26 +346,27 @@ function decodeListItems(child: ComponentDisplayObject, childBuf: ByteBuffer): v
 		propertyOverrides?: GComponentPropertyOverride[];
 	}> = [];
 	for (let index = 0; index < itemCount && remainingBytes(childBuf) >= 2; index += 1) {
-		const chunkSize = childBuf.getInt16();
+		const chunkSize = childBuf.getUint16();
 		const nextPos = childBuf.pos + chunkSize;
-		const url = childBuf.readS();
+		const itemBuf = childBuf.readBuffer(chunkSize);
+		const url = itemBuf.readS();
 		let isFolder: boolean | null = null;
 		let level = 0;
-		if (isTree && remainingBytes(childBuf) >= 2) {
-			isFolder = childBuf.readBool();
-			level = childBuf.getUint8();
+		if (isTree && remainingBytes(itemBuf) >= 2) {
+			isFolder = itemBuf.readBool();
+			level = itemBuf.getUint8();
 		}
 		const item = {
 			url,
-			title: childBuf.readS(),
-			selectedTitle: childBuf.readS(),
-			icon: childBuf.readS(),
-			selectedIcon: childBuf.readS(),
-			name: childBuf.readS(),
+			title: itemBuf.readS(),
+			selectedTitle: itemBuf.readS(),
+			icon: itemBuf.readS(),
+			selectedIcon: itemBuf.readS(),
+			name: itemBuf.readS(),
 			level,
 			isFolder,
 		};
-		items.push({ ...item, ...decodeListItemOverrides(childBuf, childBuf.version) });
+		items.push({ ...item, ...decodeListItemOverrides(itemBuf, itemBuf.version) });
 		childBuf.pos = nextPos;
 	}
 	listLike.setListItems(items);
@@ -361,9 +375,7 @@ function decodeListItems(child: ComponentDisplayObject, childBuf: ByteBuffer): v
 function decodeTreeSettings(child: ComponentDisplayObject, childBuf: ByteBuffer): void {
 	if (child.propertyType !== 'GTree') return;
 	if (!childBuf.seek(0, 9) || remainingBytes(childBuf) < 5) return;
-	(child as ReturnType<Document['createGTree']>)
-		.setIndent(childBuf.getInt32())
-		.setClickToExpand(childBuf.getUint8());
+	(child as ReturnType<Document['createGTree']>).setIndent(childBuf.getInt32()).setClickToExpand(childBuf.getUint8());
 }
 
 function decodeChildBlock5(child: ComponentDisplayObject, childBuf: ByteBuffer): void {
@@ -376,9 +388,7 @@ function decodeChildBlock5(child: ComponentDisplayObject, childBuf: ByteBuffer):
 				(child as ReturnType<Document['createGImage']>).setColor(readColorValue(childBuf, false));
 			}
 			const imageChild = child as ReturnType<Document['createGImage']>;
-			imageChild
-				.setFlip(childBuf.getUint8())
-				.setFillMethod(childBuf.getUint8());
+			imageChild.setFlip(childBuf.getUint8()).setFillMethod(childBuf.getUint8());
 			if (imageChild.getFillMethod() !== 0 && remainingBytes(childBuf) >= 6) {
 				imageChild
 					.setFillOrigin(childBuf.getUint8())
@@ -393,11 +403,12 @@ function decodeChildBlock5(child: ComponentDisplayObject, childBuf: ByteBuffer):
 			decodeTextChildSpecific(child, childBuf);
 			break;
 		case 'GGraph': {
-			if (remainingBytes(childBuf) < 13) return;
+			if (remainingBytes(childBuf) < 1) return;
 			const graph = child as ReturnType<Document['createGGraph']>;
-			const graphType = remainingBytes(childBuf) >= 14 ? childBuf.getUint8() : 0;
+			const graphType = childBuf.getUint8();
+			graph.setGraphType(graphType);
+			if (graphType === 0 || remainingBytes(childBuf) < 13) return;
 			graph
-				.setGraphType(graphType)
 				.setLineSize(childBuf.getInt32())
 				.setLineColor(readColorValue(childBuf, true, true))
 				.setFillColor(readColorValue(childBuf, true, true));
@@ -417,9 +428,7 @@ function decodeChildBlock5(child: ComponentDisplayObject, childBuf: ByteBuffer):
 				}
 				graph.setPoints(points);
 			} else if (graphType === 4 && remainingBytes(childBuf) >= 8) {
-				graph
-					.setSides(childBuf.getInt16())
-					.setStartAngle(childBuf.getFloat32());
+				graph.setSides(childBuf.getInt16()).setStartAngle(childBuf.getFloat32());
 				const distanceCount = childBuf.getInt16();
 				const distances: number[] = [];
 				for (let index = 0; index < distanceCount && remainingBytes(childBuf) >= 4; index += 1) {
@@ -430,17 +439,19 @@ function decodeChildBlock5(child: ComponentDisplayObject, childBuf: ByteBuffer):
 			break;
 		}
 		case 'GGroup': {
-			if (remainingBytes(childBuf) < 11) return;
-			(child as ReturnType<Document['createGGroup']>)
+			if (remainingBytes(childBuf) < 9) return;
+			const group = child as ReturnType<Document['createGGroup']>;
+			group
 				.setLayout(childBuf.getUint8())
 				.setLineGap(childBuf.getInt32())
 				.setColumnGap(childBuf.getInt32())
-				.setExcludeInvisibles(childBuf.readBool())
-				.setAutoSizeDisabled(childBuf.readBool())
-				.setMainGridIndex(childBuf.getInt16());
-			const group = child as ReturnType<Document['createGGroup']>;
-			if (group.listGears().length > 0 || group.getRelations().length > 0) {
-				group.setAdvanced(true);
+				// Publishing strips ordinary groups, so every group in a component child list is advanced.
+				.setAdvanced(true);
+			if (childBuf.version >= 2 && remainingBytes(childBuf) >= 4) {
+				group
+					.setExcludeInvisibles(childBuf.readBool())
+					.setAutoSizeDisabled(childBuf.readBool())
+					.setMainGridIndex(childBuf.getInt16());
 			}
 			break;
 		}
@@ -455,9 +466,7 @@ function decodeChildBlock5(child: ComponentDisplayObject, childBuf: ByteBuffer):
 				.setShrinkOnly(childBuf.readBool())
 				.setAutoSize(childBuf.readBool());
 			loader.setShowErrorSign(childBuf.readBool());
-			loader
-				.setPlaying(childBuf.readBool())
-				.setFrame(childBuf.getInt32());
+			loader.setPlaying(childBuf.readBool()).setFrame(childBuf.getInt32());
 			if (childBuf.readBool()) {
 				loader.setColor(readColorValue(childBuf, false));
 			}
@@ -500,9 +509,7 @@ function decodeChildBlock5(child: ComponentDisplayObject, childBuf: ByteBuffer):
 				movieClip.setColor(readColorValue(childBuf, false));
 			}
 			childBuf.getUint8(); // flip, current model has no formal field
-			movieClip
-				.setFrame(childBuf.getInt32())
-				.setPlaying(childBuf.readBool());
+			movieClip.setFrame(childBuf.getInt32()).setPlaying(childBuf.readBool());
 			break;
 		}
 		case 'GList':
@@ -535,9 +542,7 @@ function decodeChildBlock5(child: ComponentDisplayObject, childBuf: ByteBuffer):
 				listLike.setClipSoftness([childBuf.getInt32(), childBuf.getInt32()]);
 			}
 			if (childBuf.version >= 2 && remainingBytes(childBuf) >= 2) {
-				listLike
-					.setScrollItemToViewOnClick(childBuf.readBool())
-					.setFoldInvisibleItems(childBuf.readBool());
+				listLike.setScrollItemToViewOnClick(childBuf.readBool()).setFoldInvisibleItems(childBuf.readBool());
 			}
 			if (overflow === 2) {
 				decodeListScrollPane(child, childBuf);
@@ -566,6 +571,8 @@ function decodeChildBlock6(
 				(child as ReturnType<Document['createGTextField']>).setText(childBuf.readS() ?? '');
 			}
 			break;
+		case 'GButton':
+		case 'GLabel':
 		case 'GComponent': {
 			if (remainingBytes(childBuf) < 1) return;
 			const extType = childBuf.getUint8();
@@ -589,7 +596,9 @@ function decodeChildBlock6(
 					{
 						const relatedControllerIndex = childBuf.getInt16();
 						if (relatedControllerIndex >= 0) {
-							component.setInstanceController(resource.listControllers()[relatedControllerIndex]?.getName() ?? '');
+							component.setInstanceController(
+								resource.listControllers()[relatedControllerIndex]?.getName() ?? '',
+							);
 						}
 					}
 					component.setInstancePage(childBuf.readS() ?? '');
@@ -603,21 +612,19 @@ function decodeChildBlock6(
 					break;
 				case 'Label':
 					if (remainingBytes(childBuf) < 9) return;
-					component
-						.setInstanceTitle(childBuf.readS() ?? '')
-						.setInstanceIcon(childBuf.readS() ?? '');
+					component.setInstanceTitle(childBuf.readS() ?? '').setInstanceIcon(childBuf.readS() ?? '');
 					if (childBuf.readBool()) {
 						component.setInstanceTitleColor(readColorValue(childBuf, true));
 					}
 					component.setInstanceTitleFontSize(childBuf.getInt32());
 					if (remainingBytes(childBuf) >= 1 && childBuf.readBool()) {
-						component.setInstancePromptText(childBuf.readS() ?? '');
-						childBuf.readS(); // restrict
-						if (remainingBytes(childBuf) >= 9) {
-							childBuf.getInt32(); // maxLength
-							childBuf.getInt32(); // keyboardType
-							childBuf.readBool(); // password
-						}
+						component.setInstanceLabelInputSettings({
+							promptText: childBuf.readS(),
+							restrict: childBuf.readS(),
+							maxLength: childBuf.getInt32(),
+							keyboardType: childBuf.getInt32(),
+							password: childBuf.readBool(),
+						});
 					}
 					if (childBuf.version >= 5 && remainingBytes(childBuf) >= 6) {
 						component
@@ -630,7 +637,7 @@ function decodeChildBlock6(
 					const itemCount = childBuf.getInt16();
 					const items: Array<{ title: string | null; value: string | null; icon: string | null }> = [];
 					for (let index = 0; index < itemCount && remainingBytes(childBuf) >= 2; index += 1) {
-						const chunkSize = childBuf.getInt16();
+						const chunkSize = childBuf.getUint16();
 						const nextPos = childBuf.pos + chunkSize;
 						items.push({
 							title: childBuf.readS(),
@@ -651,7 +658,9 @@ function decodeChildBlock6(
 						.setInstancePopupDirection(childBuf.getUint8());
 					const selectionControllerIndex = childBuf.getInt16();
 					if (selectionControllerIndex >= 0) {
-						component.setInstanceSelectionController(resource.listControllers()[selectionControllerIndex]?.getName() ?? '');
+						component.setInstanceSelectionController(
+							resource.listControllers()[selectionControllerIndex]?.getName() ?? '',
+						);
 					}
 					if (childBuf.version >= 5 && remainingBytes(childBuf) >= 6) {
 						component
@@ -662,11 +671,11 @@ function decodeChildBlock6(
 				}
 				case 'ProgressBar':
 				case 'Slider':
-					if (remainingBytes(childBuf) < 12) return;
-					component
-						.setInstanceValue(childBuf.getInt32())
-						.setInstanceMax(childBuf.getInt32())
-						.setInstanceMin(childBuf.getInt32());
+					if (remainingBytes(childBuf) < 8) return;
+					component.setInstanceValue(childBuf.getInt32()).setInstanceMax(childBuf.getInt32());
+					if (childBuf.version >= 2 && remainingBytes(childBuf) >= 4) {
+						component.setInstanceMin(childBuf.getInt32());
+					}
 					if (extTypeName === 'ProgressBar' && childBuf.version >= 5 && remainingBytes(childBuf) >= 6) {
 						component
 							.setInstanceSound(childBuf.readS() ?? '')
@@ -675,54 +684,6 @@ function decodeChildBlock6(
 					break;
 				default:
 					break;
-			}
-			break;
-		}
-		case 'GButton': {
-			if (remainingBytes(childBuf) < 13) return;
-			childBuf.getUint8(); // extType
-			const button = child as ReturnType<Document['createGButton']>;
-			button
-				.setTitle(childBuf.readS() ?? '')
-				.setSelectedTitle(childBuf.readS() ?? '')
-				.setIcon(childBuf.readS() ?? '')
-				.setSelectedIcon(childBuf.readS() ?? '');
-			if (childBuf.readBool()) {
-				button.setTitleColor(readColorValue(childBuf, true));
-			}
-			button.setTitleFontSize(childBuf.getInt32());
-			childBuf.getInt16(); // relatedController index
-			childBuf.readS(); // relatedPageId
-			button.setSound(childBuf.readS() ?? '');
-			if (childBuf.readBool() && remainingBytes(childBuf) >= 4) {
-				button.setSoundVolumeScale(childBuf.getFloat32());
-			}
-			if (remainingBytes(childBuf) >= 1) {
-				childBuf.readBool(); // selected
-			}
-			break;
-		}
-		case 'GLabel': {
-			if (remainingBytes(childBuf) < 10) return;
-			childBuf.getUint8(); // extType
-			const label = child as ReturnType<Document['createGLabel']>;
-			label
-				.setTitle(childBuf.readS() ?? '')
-				.setIcon(childBuf.readS() ?? '');
-			if (childBuf.readBool()) {
-				label.setTitleColor(readColorValue(childBuf, true));
-			}
-			label.setTitleFontSize(childBuf.getInt32());
-			if (remainingBytes(childBuf) >= 1) {
-				const hasInputSettings = childBuf.readBool();
-				if (hasInputSettings) {
-					// current writer does not emit this payload
-				}
-			}
-			if (childBuf.version >= 5 && remainingBytes(childBuf) >= 6) {
-				label
-					.setSound(childBuf.readS() ?? '')
-					.setSoundVolumeScale(childBuf.getFloat32());
 			}
 			break;
 		}
@@ -735,7 +696,7 @@ function decodeChildBlock6(
 			const values: string[] = [];
 			const icons: string[] = [];
 			for (let index = 0; index < itemCount && remainingBytes(childBuf) >= 2; index += 1) {
-				const chunkSize = childBuf.getInt16();
+				const chunkSize = childBuf.getUint16();
 				const nextPos = childBuf.pos + chunkSize;
 				items.push(childBuf.readS() ?? '');
 				values.push(childBuf.readS() ?? '');
@@ -751,28 +712,27 @@ function decodeChildBlock6(
 			if (childBuf.readBool()) {
 				comboBox.setTitleColor(readColorValue(childBuf, true));
 			}
-			comboBox
-				.setVisibleItemCount(childBuf.getInt32())
-				.setPopupDirection(childBuf.getUint8());
-			childBuf.getInt16(); // selectionController index
+			comboBox.setVisibleItemCount(childBuf.getInt32()).setPopupDirection(childBuf.getUint8());
+			const selectionControllerIndex = childBuf.getInt16();
+			if (selectionControllerIndex >= 0) {
+				comboBox.setSelectionController(resource.listControllers()[selectionControllerIndex]?.getName() ?? '');
+			}
 			if (childBuf.version >= 5 && remainingBytes(childBuf) >= 6) {
-				comboBox
-					.setSound(childBuf.readS() ?? '')
-					.setSoundVolumeScale(childBuf.getFloat32());
+				comboBox.setSound(childBuf.readS() ?? '').setSoundVolumeScale(childBuf.getFloat32());
 			}
 			break;
 		}
 		case 'GProgressBar':
 		case 'GSlider': {
-			if (remainingBytes(childBuf) < 14) return;
+			if (remainingBytes(childBuf) < 9) return;
 			childBuf.getUint8(); // extType
 			const sliderLike = child as
 				| ReturnType<Document['createGProgressBar']>
 				| ReturnType<Document['createGSlider']>;
-			sliderLike
-				.setValue(childBuf.getInt32())
-				.setMax(childBuf.getInt32())
-				.setMin(childBuf.getInt32());
+			sliderLike.setValue(childBuf.getInt32()).setMax(childBuf.getInt32());
+			if (childBuf.version >= 2 && remainingBytes(childBuf) >= 4) {
+				sliderLike.setMin(childBuf.getInt32());
+			}
 			if (child.propertyType === 'GProgressBar' && childBuf.version >= 5 && remainingBytes(childBuf) >= 6) {
 				(sliderLike as ReturnType<Document['createGProgressBar']>)
 					.setSound(childBuf.readS() ?? '')
@@ -786,8 +746,9 @@ function decodeChildBlock6(
 			const controllerIndex = childBuf.getInt16();
 			const controller = controllerIndex >= 0 ? resource.listControllers()[controllerIndex] : null;
 			if (controller) {
-				(child as ReturnType<Document['createGList']> | ReturnType<Document['createGTree']>)
-					.setSelectionController(controller.getName());
+				(
+					child as ReturnType<Document['createGList']> | ReturnType<Document['createGTree']>
+				).setSelectionController(controller.getName());
 			}
 			break;
 		}
@@ -805,18 +766,19 @@ function decodeChildBlock2(
 	if (!childBuf.seek(0, 2) || remainingBytes(childBuf) < 2) return;
 	const gearCount = childBuf.getInt16();
 	for (let gearIndex = 0; gearIndex < gearCount && remainingBytes(childBuf) >= 2; gearIndex += 1) {
-		const chunkSize = childBuf.getInt16();
+		const chunkSize = childBuf.getUint16();
 		const nextPos = childBuf.pos + chunkSize;
-		if (remainingBytes(childBuf) < 3) {
-			childBuf.pos = nextPos;
+		if (chunkSize > remainingBytes(childBuf) || chunkSize < 3) {
+			childBuf.pos = Math.min(nextPos, childBuf.byteLength);
 			continue;
 		}
-		const gearType = childBuf.getUint8();
+		const gearBuf = childBuf.readBuffer(chunkSize);
+		const gearType = gearBuf.getUint8();
 		const gear = doc.createGear(`${child.getId()}_gear${gearIndex}`);
 		gear.setGearType(gearType);
 
-		if (remainingBytes(childBuf) >= 2) {
-			const controllerIndex = childBuf.getInt16();
+		if (remainingBytes(gearBuf) >= 2) {
+			const controllerIndex = gearBuf.getInt16();
 			gear.setController(resource.listControllers()[controllerIndex] ?? null);
 		}
 
@@ -825,16 +787,16 @@ function decodeChildBlock2(
 		let defaultValue: string | null = null;
 
 		if (gearType === GearType.Display || gearType === GearType.Display2) {
-			const pageCount = remainingBytes(childBuf) >= 2 ? childBuf.getInt16() : 0;
-			for (let pageIndex = 0; pageIndex < pageCount && remainingBytes(childBuf) >= 2; pageIndex += 1) {
-				pages.push(childBuf.readS() ?? '');
+			const pageCount = remainingBytes(gearBuf) >= 2 ? gearBuf.getInt16() : 0;
+			for (let pageIndex = 0; pageIndex < pageCount && remainingBytes(gearBuf) >= 2; pageIndex += 1) {
+				pages.push(gearBuf.readS() ?? '');
 			}
 		} else {
-			const pageCount = remainingBytes(childBuf) >= 2 ? childBuf.getInt16() : 0;
+			const pageCount = remainingBytes(gearBuf) >= 2 ? gearBuf.getInt16() : 0;
 			const controllerPages = gear.getController()?.listPages() ?? [];
 			for (let pageIndex = 0; pageIndex < pageCount; pageIndex += 1) {
-				if (remainingBytes(childBuf) < 2) break;
-				const rawPageId = childBuf.readS();
+				if (remainingBytes(gearBuf) < 2) break;
+				const rawPageId = gearBuf.readS();
 				// Text/Icon null entries have no payload or recoverable page ID.
 				if (rawPageId === null && (gearType === GearType.Text || gearType === GearType.Icon)) continue;
 				const pageId = rawPageId ?? controllerPages[pageIndex]?.getId() ?? '';
@@ -843,62 +805,65 @@ function decodeChildBlock2(
 					values.push('-');
 					continue;
 				}
-				values.push(decodeGearStatus(childBuf, gearType, childBuf.version));
+				values.push(decodeGearStatus(gearBuf, gearType, gearBuf.version));
 			}
-			if (remainingBytes(childBuf) >= 1 && childBuf.readBool()) {
-				defaultValue = decodeGearStatus(childBuf, gearType, childBuf.version);
+			if (remainingBytes(gearBuf) >= 1 && gearBuf.readBool()) {
+				defaultValue = decodeGearStatus(gearBuf, gearType, gearBuf.version);
 			}
 		}
 
-		if (remainingBytes(childBuf) >= 1) {
-			const hasTween = childBuf.readBool();
+		let hasTween = false;
+		if (remainingBytes(gearBuf) >= 1) {
+			hasTween = gearBuf.readBool();
 			gear.setTween(hasTween);
-			if (hasTween && remainingBytes(childBuf) >= 9) {
-				gear
-					.setEaseType(childBuf.getUint8())
-					.setTweenDuration(childBuf.getFloat32())
-					.setTweenDelay(childBuf.getFloat32());
-				if (childBuf.version >= 4 && gear.getEaseType() === 31) {
-					gear.setCustomEasePath(readPathData(childBuf));
-				}
+			if (hasTween && remainingBytes(gearBuf) >= 9) {
+				gear.setEaseType(gearBuf.getUint8())
+					.setTweenDuration(gearBuf.getFloat32())
+					.setTweenDelay(gearBuf.getFloat32());
 			}
 		}
 
-		if (childBuf.version >= 2 && gearType === GearType.XY && remainingBytes(childBuf) >= 1) {
-			const positionsInPercent = childBuf.readBool();
-			gear.setPositionsInPercent(positionsInPercent);
-			if (positionsInPercent) {
-				for (let pageIndex = 0; pageIndex < pages.length && remainingBytes(childBuf) >= 2; pageIndex += 1) {
-					const rawPageId = childBuf.readS();
-					const pageId = rawPageId ?? pages[pageIndex] ?? '';
-					if (rawPageId === null || pageId === '') continue;
-					const px = childBuf.getFloat32();
-					const py = childBuf.getFloat32();
-					values[pageIndex] = `${values[pageIndex] || '0,0'},${formatBinaryNumber(px)},${formatBinaryNumber(py)}`;
+		// Unity GearBase.Setup reads v>=2 extensions (GearXY percent / GearDisplay2 condition)
+		// before v>=4 customEase and v>=6 GearAnimation ext.
+		if (gearBuf.version >= 2) {
+			if (gearType === GearType.XY && remainingBytes(gearBuf) >= 1) {
+				const positionsInPercent = gearBuf.readBool();
+				gear.setPositionsInPercent(positionsInPercent);
+				if (positionsInPercent) {
+					for (let pageIndex = 0; pageIndex < pages.length && remainingBytes(gearBuf) >= 2; pageIndex += 1) {
+						const rawPageId = gearBuf.readS();
+						if (rawPageId === null) continue;
+						const px = gearBuf.getFloat32();
+						const py = gearBuf.getFloat32();
+						values[pageIndex] =
+							`${values[pageIndex] || '0,0'},${formatBinaryNumber(px)},${formatBinaryNumber(py)}`;
+					}
+					if (remainingBytes(gearBuf) >= 1 && gearBuf.readBool()) {
+						const px = gearBuf.getFloat32();
+						const py = gearBuf.getFloat32();
+						defaultValue = `${defaultValue || '0,0'},${formatBinaryNumber(px)},${formatBinaryNumber(py)}`;
+					}
 				}
-				if (remainingBytes(childBuf) >= 1 && childBuf.readBool()) {
-					const px = childBuf.getFloat32();
-					const py = childBuf.getFloat32();
-					defaultValue = `${defaultValue || '0,0'},${formatBinaryNumber(px)},${formatBinaryNumber(py)}`;
-				}
+			} else if (gearType === GearType.Display2 && remainingBytes(gearBuf) >= 1) {
+				gear.setCondition(`${gearBuf.getUint8()}`);
 			}
 		}
 
-		if (gearType === GearType.Display2 && remainingBytes(childBuf) >= 1) {
-			gear.setCondition(`${childBuf.getUint8()}`);
+		if (gearBuf.version >= 4 && hasTween && gear.getEaseType() === 31) {
+			gear.setCustomEasePath(readPathData(gearBuf));
 		}
 
-		if (childBuf.version >= 6 && gearType === GearType.Animation) {
-			for (let pageIndex = 0; pageIndex < pages.length && remainingBytes(childBuf) >= 2; pageIndex += 1) {
-				const rawPageId = childBuf.readS();
+		if (gearBuf.version >= 6 && gearType === GearType.Animation) {
+			for (let pageIndex = 0; pageIndex < pages.length && remainingBytes(gearBuf) >= 2; pageIndex += 1) {
+				const rawPageId = gearBuf.readS();
 				if (rawPageId === null) continue;
-				const animationName = childBuf.readS() ?? '';
-				const skinName = childBuf.readS() ?? '';
+				const animationName = gearBuf.readS() ?? '';
+				const skinName = gearBuf.readS() ?? '';
 				values[pageIndex] = `${values[pageIndex] || '0,p'},${animationName},${skinName}`;
 			}
-			if (remainingBytes(childBuf) >= 1 && childBuf.readBool()) {
-				const animationName = childBuf.readS() ?? '';
-				const skinName = childBuf.readS() ?? '';
+			if (remainingBytes(gearBuf) >= 1 && gearBuf.readBool()) {
+				const animationName = gearBuf.readS() ?? '';
+				const skinName = gearBuf.readS() ?? '';
 				defaultValue = `${defaultValue || '0,p'},${animationName},${skinName}`;
 			}
 		}
@@ -913,15 +878,16 @@ function decodeChildBlock2(
 	}
 }
 
-
 export function decodeComponentDisplayList(
 	doc: Document,
 	resource: ReturnType<Document['createComponent']>,
 	buf: ByteBuffer,
-): void {
-	if (!buf.seek(0, 2) || remainingBytes(buf) < 2) return;
+): string[] {
+	if (!buf.seek(0, 2) || remainingBytes(buf) < 2) return [];
 	const childCount = buf.getInt16();
 	const entries: Array<{ child: ComponentDisplayObject; groupIndex: number; childBuf: ByteBuffer }> = [];
+	const childrenByRawIndex: Array<ComponentDisplayObject | null> = [];
+	const childIds: string[] = [];
 
 	for (let index = 0; index < childCount && remainingBytes(buf) >= 2; index += 1) {
 		const chunkSize = buf.getInt16();
@@ -929,6 +895,8 @@ export function decodeComponentDisplayList(
 		const childBuf = buf.readBuffer(chunkSize);
 
 		const child = decodeChildBlock0(doc, childBuf);
+		childrenByRawIndex.push(child);
+		childIds.push(child?.getId() ?? '');
 		if (child) {
 			const groupIndex = decodeChildBlock1(child, childBuf);
 			resource.addChild(child);
@@ -940,7 +908,7 @@ export function decodeComponentDisplayList(
 
 	for (const entry of entries) {
 		if (entry.groupIndex < 0) continue;
-		const target = entries[entry.groupIndex]?.child;
+		const target = childrenByRawIndex[entry.groupIndex];
 		if (target) {
 			if ('setGroup' in entry.child && typeof entry.child.setGroup === 'function') {
 				(entry.child as { setGroup(v: string): void }).setGroup(target.getId());
@@ -950,23 +918,25 @@ export function decodeComponentDisplayList(
 
 	for (const entry of entries) {
 		decodeChildBlock2(doc, resource, entry.child, entry.childBuf);
-		decodeChildBlock3(resource, entry.child, entry.childBuf);
+		decodeChildBlock3(resource, entry.child, entry.childBuf, childIds);
 		if (entry.child.propertyType === 'GTextInput') {
 			decodeChildBlock4TextInput(entry.child, entry.childBuf);
 		} else if (
-			entry.child.propertyType === 'GComponent'
-			|| entry.child.propertyType === 'GList'
-			|| entry.child.propertyType === 'GTree'
-			|| entry.child.propertyType === 'GButton'
-			|| entry.child.propertyType === 'GLabel'
-			|| entry.child.propertyType === 'GComboBox'
-			|| entry.child.propertyType === 'GProgressBar'
-			|| entry.child.propertyType === 'GSlider'
-			|| entry.child.propertyType === 'GScrollBar'
+			entry.child.propertyType === 'GComponent' ||
+			entry.child.propertyType === 'GList' ||
+			entry.child.propertyType === 'GTree' ||
+			entry.child.propertyType === 'GButton' ||
+			entry.child.propertyType === 'GLabel' ||
+			entry.child.propertyType === 'GComboBox' ||
+			entry.child.propertyType === 'GProgressBar' ||
+			entry.child.propertyType === 'GSlider' ||
+			entry.child.propertyType === 'GScrollBar'
 		) {
 			decodeChildBlock4ComponentLike(resource, entry.child, entry.childBuf);
 		}
 		decodeChildBlock5(entry.child, entry.childBuf);
 		decodeChildBlock6(resource, entry.child, entry.childBuf);
 	}
+
+	return childIds;
 }

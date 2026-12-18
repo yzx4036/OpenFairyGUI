@@ -1,3 +1,4 @@
+import { ProjectIOError } from './errors.js';
 import type { GImage } from '../properties/g-image.js';
 import type { GGraph } from '../properties/g-graph.js';
 import type { GGroup } from '../properties/g-group.js';
@@ -28,12 +29,12 @@ const DISPLAY_TAG: Record<string, string> = {
 	GImage: 'image',
 	GTextField: 'text',
 	GRichTextField: 'richtext',
-	GTextInput: 'inputtext',
+	GTextInput: 'text',
 	GGraph: 'graph',
 	GGroup: 'group',
 	GLoader: 'loader',
-	GLoader3D: 'loader3d',
-	GMovieClip: 'jta',
+	GLoader3D: 'loader3D',
+	GMovieClip: 'movieclip',
 	GComponent: 'component',
 	GButton: 'component',
 	GLabel: 'component',
@@ -77,27 +78,25 @@ const DISPLAY_OBJECT_PROTOCOL_BY_TYPE: Record<string, XmlNodeProtocol> = {
 
 const DISPLAY_LIST_CONTAINER = PROJECT_XML_PROTOCOL.componentRoot.containers?.displayList;
 if (!DISPLAY_LIST_CONTAINER) {
-	throw new Error('PROJECT_XML_PROTOCOL.componentRoot must define containers.displayList');
+	throw new ProjectIOError('PROJECT_XML_PROTOCOL.componentRoot must define containers.displayList');
 }
 
 const DISPLAY_LIST_ALLOWED_VARIANTS = new Set(Object.keys(DISPLAY_LIST_CONTAINER.items));
 
 function renderXmlText(value: unknown): string {
-	return String(value)
-		.replace(/&/g, '&amp;')
-		.replace(/</g, '&lt;')
-		.replace(/>/g, '&gt;');
+	return String(value).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 }
 
-function renderXmlNode(tagName: string, node: unknown, indent: string): string {
+export function renderXmlNode(tagName: string, node: unknown, indent: string, rawTags?: ReadonlySet<string>): string {
 	if (node === undefined || node === null || node === '') {
 		return `${indent}<${tagName}/>`;
 	}
 	if (Array.isArray(node)) {
-		return node.map((item) => renderXmlNode(tagName, item, indent)).join('\n');
+		return node.map((item) => renderXmlNode(tagName, item, indent, rawTags)).join('\n');
 	}
 	if (typeof node !== 'object') {
-		return `${indent}<${tagName}>${renderXmlText(node)}</${tagName}>`;
+		const content = rawTags?.has(tagName) ? String(node) : renderXmlText(node);
+		return `${indent}<${tagName}>${content}</${tagName}>`;
 	}
 
 	const attrs: Record<string, unknown> = {};
@@ -115,15 +114,14 @@ function renderXmlNode(tagName: string, node: unknown, indent: string): string {
 	const childLines: string[] = [];
 	for (const child of children) {
 		if (Array.isArray(child.value)) {
-			for (const item of child.value) childLines.push(renderXmlNode(child.tagName, item, childIndent));
+			for (const item of child.value) childLines.push(renderXmlNode(child.tagName, item, childIndent, rawTags));
 		} else {
-			childLines.push(renderXmlNode(child.tagName, child.value, childIndent));
+			childLines.push(renderXmlNode(child.tagName, child.value, childIndent, rawTags));
 		}
 	}
 
 	return `${indent}<${tagName}${renderXmlAttrs(attrs)}>\n${childLines.join('\n')}\n${indent}</${tagName}>`;
 }
-
 
 function formatDisplayAlpha(value: number): string {
 	return formatTrimmedFixed(value, 2);
@@ -143,11 +141,22 @@ function formatImageFlip(value: number): string {
 }
 
 // Some concrete tags lack these state fields; all other accessors belong to GObject.
-type CommonDisplayState = GObject & Partial<Pick<GImage,
-	'getX' | 'getY' | 'getWidth' | 'getHeight' | 'getGroup' |
-	'getAlpha' | 'getRotation' | 'getVisible' | 'getTouchable' | 'getGrayed'
->>;
-
+type CommonDisplayState = GObject &
+	Partial<
+		Pick<
+			GImage,
+			| 'getX'
+			| 'getY'
+			| 'getWidth'
+			| 'getHeight'
+			| 'getGroup'
+			| 'getAlpha'
+			| 'getRotation'
+			| 'getVisible'
+			| 'getTouchable'
+			| 'getGrayed'
+		>
+	>;
 
 function writeCommonDisplayState(
 	target: Record<string, unknown>,
@@ -156,10 +165,11 @@ function writeCommonDisplayState(
 ): void {
 	const specs = protocol.attrs;
 	if (specs.xy) {
-		writeXmlAttr(target, specs.xy, formatProjectInt32List([
-			object.getX?.() ?? 0,
-			object.getY?.() ?? 0,
-		], 'display object xy'));
+		writeXmlAttr(
+			target,
+			specs.xy,
+			formatProjectInt32List([object.getX?.() ?? 0, object.getY?.() ?? 0], 'display object xy'),
+		);
 	}
 	const width = object.getWidth?.() ?? 0;
 	const height = object.getHeight?.() ?? 0;
@@ -230,6 +240,7 @@ function formatFillMethod(fillMethod: number): string {
 }
 
 function getDisplayListVariantName(propertyType: string, tagName: string): string {
+	if (propertyType === 'GTextInput') return 'inputtext';
 	if (propertyType === 'GLoader3D') return 'loader3D';
 	if (propertyType === 'GTree') return 'tree';
 	return tagName;
@@ -238,7 +249,7 @@ function getDisplayListVariantName(propertyType: string, tagName: string): strin
 function assertDisplayListVariantAllowed(propertyType: string, tagName: string, childName: string): void {
 	const variantName = getDisplayListVariantName(propertyType, tagName);
 	if (!DISPLAY_LIST_ALLOWED_VARIANTS.has(variantName)) {
-		throw new Error(
+		throw new ProjectIOError(
 			`displayList variant "${variantName}" derived from propertyType "${propertyType}" is not declared in protocol for child "${childName}"`,
 		);
 	}
@@ -264,16 +275,18 @@ export function serializeDisplayList(children: GObject[]): string {
 
 function serializeChild(obj: GObject): Record<string, unknown> {
 	const attrs: Record<string, unknown> = {};
-	if (obj.getId()) writeXmlAttr(attrs, PROJECT_XML_PROTOCOL.displayObject.attrs.id, obj.getId());
-	if (obj.getName()) writeXmlAttr(attrs, PROJECT_XML_PROTOCOL.displayObject.attrs.name, obj.getName());
+	if (obj.getId()) writeXmlAttr(attrs, PROJECT_XML_PROTOCOL.sharedDisplayAttributes.attrs.id, obj.getId());
+	if (obj.getName()) writeXmlAttr(attrs, PROJECT_XML_PROTOCOL.sharedDisplayAttributes.attrs.name, obj.getName());
 
 	// Type-specific attributes
 	const type = obj.propertyType as string;
 	if (EXTENSION_TYPE[type]) {
 		const instance = obj as GComponent;
 		if (instance.getSrc()) writeXmlAttr(attrs, PROJECT_XML_PROTOCOL.componentInstance.attrs.src, instance.getSrc());
-		if (instance.getFileName()) writeXmlAttr(attrs, PROJECT_XML_PROTOCOL.componentInstance.attrs.fileName, instance.getFileName());
-		if (instance.getPackageId()) writeXmlAttr(attrs, PROJECT_XML_PROTOCOL.componentInstance.attrs.pkg, instance.getPackageId());
+		if (instance.getFileName())
+			writeXmlAttr(attrs, PROJECT_XML_PROTOCOL.componentInstance.attrs.fileName, instance.getFileName());
+		if (instance.getPackageId())
+			writeXmlAttr(attrs, PROJECT_XML_PROTOCOL.componentInstance.attrs.pkg, instance.getPackageId());
 	}
 	if (type === 'GImage') {
 		writeImageXmlAttributes(attrs, obj as GImage);
@@ -302,12 +315,14 @@ function serializeChild(obj: GObject): Record<string, unknown> {
 		writeListXmlNode(attrs, obj as GList | GTree);
 	}
 
-	const extension = type === 'GComponent'
-		? writeComponentInstanceXmlNode(attrs, obj as GComponent)
-		: undefined;
+	const extension =
+		type === 'GComponent' || Boolean(EXTENSION_TYPE[type])
+			? writeComponentInstanceXmlNode(attrs, obj as GComponent)
+			: undefined;
 	if (EXTENSION_TYPE[type]) {
 		const pageController = (obj as GComponent).getPageController();
-		if (pageController) writeXmlAttr(attrs, PROJECT_XML_PROTOCOL.componentInstance.attrs.pageController, pageController);
+		if (pageController)
+			writeXmlAttr(attrs, PROJECT_XML_PROTOCOL.componentInstance.attrs.pageController, pageController);
 	}
 
 	const objectProtocol = DISPLAY_OBJECT_PROTOCOL_BY_TYPE[type] ?? PROJECT_XML_PROTOCOL.componentInstance;
@@ -323,17 +338,25 @@ function serializeChild(obj: GObject): Record<string, unknown> {
 function writeImageXmlAttributes(attrs: Record<string, unknown>, object: GImage): void {
 	const src = object.getSrc();
 	if (src) writeXmlAttr(attrs, PROJECT_XML_PROTOCOL.image.attrs.src, src);
+	const fileName = object.getFileName();
+	if (fileName) writeXmlAttr(attrs, PROJECT_XML_PROTOCOL.image.attrs.fileName, fileName);
 	if (object.getPackageId()) writeXmlAttr(attrs, PROJECT_XML_PROTOCOL.image.attrs.pkg, object.getPackageId());
 	const imageColor = object.getColor();
-	if (imageColor && !isDefaultWhiteColor(imageColor)) writeXmlAttr(attrs, PROJECT_XML_PROTOCOL.image.attrs.color, imageColor);
+	if (imageColor && !isDefaultWhiteColor(imageColor))
+		writeXmlAttr(attrs, PROJECT_XML_PROTOCOL.image.attrs.color, imageColor);
 	const flip = object.getFlip() ?? 0;
 	if (flip !== 0) writeXmlAttr(attrs, PROJECT_XML_PROTOCOL.image.attrs.flip, formatImageFlip(flip));
 	const fillMethod = object.getFillMethod() ?? 0;
 	if (fillMethod !== 0) {
 		writeXmlAttr(attrs, PROJECT_XML_PROTOCOL.image.attrs.fillMethod, formatFillMethod(fillMethod));
 		writeXmlAttr(attrs, PROJECT_XML_PROTOCOL.image.attrs.fillOrigin, String(object.getFillOrigin() ?? 0));
-		if (object.getFillClockwise() === false) writeXmlAttr(attrs, PROJECT_XML_PROTOCOL.image.attrs.fillClockwise, 'false');
-		writeXmlAttr(attrs, PROJECT_XML_PROTOCOL.image.attrs.fillAmount, String(Math.round((object.getFillAmount() ?? 0) * 100)));
+		if (object.getFillClockwise() === false)
+			writeXmlAttr(attrs, PROJECT_XML_PROTOCOL.image.attrs.fillClockwise, 'false');
+		writeXmlAttr(
+			attrs,
+			PROJECT_XML_PROTOCOL.image.attrs.fillAmount,
+			String(Math.round((object.getFillAmount() ?? 0) * 100)),
+		);
 	}
 }
 
@@ -342,13 +365,14 @@ function writeGraphXmlAttributes(attrs: Record<string, unknown>, object: GGraph)
 	if (graphType !== 0) {
 		const graphTypeName: Record<number, string> = {
 			1: 'rect',
-			2: 'ellipse',
+			2: 'eclipse',
 			3: 'polygon',
-			4: 'regularpolygon',
+			4: 'regular_polygon',
 		};
 		writeXmlAttr(attrs, PROJECT_XML_PROTOCOL.graph.attrs.type, graphTypeName[graphType] ?? 'rect');
 	}
-	if ((object.getLineSize() ?? 1) !== 1) writeXmlAttr(attrs, PROJECT_XML_PROTOCOL.graph.attrs.lineSize, String(object.getLineSize() ?? 1));
+	if ((object.getLineSize() ?? 1) !== 1)
+		writeXmlAttr(attrs, PROJECT_XML_PROTOCOL.graph.attrs.lineSize, String(object.getLineSize() ?? 1));
 	const lineColor = object.getLineColor();
 	if (lineColor && !sameColor(lineColor, '#000000') && !sameColor(lineColor, '#ff000000')) {
 		writeXmlAttr(attrs, PROJECT_XML_PROTOCOL.graph.attrs.lineColor, formatXmlColor(lineColor));
@@ -394,12 +418,13 @@ function writeLoaderXmlAttributes(attrs: Record<string, unknown>, object: GLoade
 		};
 		writeXmlAttr(attrs, PROJECT_XML_PROTOCOL.loader.attrs.fill, fillName[fill] ?? 'none');
 	}
-	if (object.getShrinkOnly()) writeXmlAttr(attrs, PROJECT_XML_PROTOCOL.loader.attrs.shrinkOnly, '1');
-	if (object.getAutoSize()) writeXmlAttr(attrs, PROJECT_XML_PROTOCOL.loader.attrs.autoSize, '1');
-	if (object.getUseResize()) writeXmlAttr(attrs, PROJECT_XML_PROTOCOL.loader.attrs.useResize, '1');
+	if (object.getShrinkOnly()) writeXmlAttr(attrs, PROJECT_XML_PROTOCOL.loader.attrs.shrinkOnly, 'true');
+	if (object.getAutoSize()) writeXmlAttr(attrs, PROJECT_XML_PROTOCOL.loader.attrs.autoSize, 'true');
+	if (object.getUseResize()) writeXmlAttr(attrs, PROJECT_XML_PROTOCOL.loader.attrs.useResize, 'true');
 	if (object.getShowErrorSign()) writeXmlAttr(attrs, PROJECT_XML_PROTOCOL.loader.attrs.errorSign, 'true');
 	const loaderColor = object.getColor();
-	if (loaderColor && !isDefaultWhiteColor(loaderColor)) writeXmlAttr(attrs, PROJECT_XML_PROTOCOL.loader.attrs.color, loaderColor);
+	if (loaderColor && !isDefaultWhiteColor(loaderColor))
+		writeXmlAttr(attrs, PROJECT_XML_PROTOCOL.loader.attrs.color, loaderColor);
 	if (object.getPlaying() === false) writeXmlAttr(attrs, PROJECT_XML_PROTOCOL.loader.attrs.playing, 'false');
 	const frame = object.getFrame() ?? 0;
 	if (frame !== 0) writeXmlAttr(attrs, PROJECT_XML_PROTOCOL.loader.attrs.frame, String(frame));
@@ -407,8 +432,13 @@ function writeLoaderXmlAttributes(attrs: Record<string, unknown>, object: GLoade
 	if (fillMethod !== 0) {
 		writeXmlAttr(attrs, PROJECT_XML_PROTOCOL.loader.attrs.fillMethod, formatFillMethod(fillMethod));
 		writeXmlAttr(attrs, PROJECT_XML_PROTOCOL.loader.attrs.fillOrigin, String(object.getFillOrigin() ?? 0));
-		if (object.getFillClockwise() === false) writeXmlAttr(attrs, PROJECT_XML_PROTOCOL.loader.attrs.fillClockwise, 'false');
-		writeXmlAttr(attrs, PROJECT_XML_PROTOCOL.loader.attrs.fillAmount, String(Math.round((object.getFillAmount() ?? 0) * 100)));
+		if (object.getFillClockwise() === false)
+			writeXmlAttr(attrs, PROJECT_XML_PROTOCOL.loader.attrs.fillClockwise, 'false');
+		writeXmlAttr(
+			attrs,
+			PROJECT_XML_PROTOCOL.loader.attrs.fillAmount,
+			String(Math.round((object.getFillAmount() ?? 0) * 100)),
+		);
 	}
 	if (object.getClearOnPublish()) writeXmlAttr(attrs, PROJECT_XML_PROTOCOL.loader.attrs.clearOnPublish, 'true');
 }
@@ -427,7 +457,7 @@ function writeLoader3DXmlAttributes(attrs: Record<string, unknown>, object: GLoa
 		writeXmlAttr(attrs, PROJECT_XML_PROTOCOL.loader3D.attrs.vAlign, vAlignName[vAlign] ?? 'top');
 	}
 	const fill = object.getFill();
-	if (fill !== undefined) {
+	if (fill !== undefined && fill !== 0) {
 		const fillName: Record<number, string> = {
 			0: 'none',
 			1: 'scale',
@@ -438,8 +468,8 @@ function writeLoader3DXmlAttributes(attrs: Record<string, unknown>, object: GLoa
 		};
 		writeXmlAttr(attrs, PROJECT_XML_PROTOCOL.loader3D.attrs.fill, fillName[fill] ?? 'none');
 	}
-	if (object.getShrinkOnly()) writeXmlAttr(attrs, PROJECT_XML_PROTOCOL.loader3D.attrs.shrinkOnly, '1');
-	if (object.getAutoSize()) writeXmlAttr(attrs, PROJECT_XML_PROTOCOL.loader3D.attrs.autoSize, '1');
+	if (object.getShrinkOnly()) writeXmlAttr(attrs, PROJECT_XML_PROTOCOL.loader3D.attrs.shrinkOnly, 'true');
+	if (object.getAutoSize()) writeXmlAttr(attrs, PROJECT_XML_PROTOCOL.loader3D.attrs.autoSize, 'true');
 	const animationName = object.getAnimationName();
 	if (animationName) writeXmlAttr(attrs, PROJECT_XML_PROTOCOL.loader3D.attrs.animation, animationName);
 	const skinName = object.getSkinName();
@@ -447,9 +477,10 @@ function writeLoader3DXmlAttributes(attrs: Record<string, unknown>, object: GLoa
 	if (object.getPlaying() === false) writeXmlAttr(attrs, PROJECT_XML_PROTOCOL.loader3D.attrs.playing, 'false');
 	const frame = object.getFrame() ?? 0;
 	if (frame !== 0) writeXmlAttr(attrs, PROJECT_XML_PROTOCOL.loader3D.attrs.frame, String(frame));
-	if (object.getLoop() === false) writeXmlAttr(attrs, PROJECT_XML_PROTOCOL.loader3D.attrs.loop, 'false');
+	if (object.getLoop()) writeXmlAttr(attrs, PROJECT_XML_PROTOCOL.loader3D.attrs.loop, 'true');
 	const loaderColor = object.getColor();
-	if (loaderColor) writeXmlAttr(attrs, PROJECT_XML_PROTOCOL.loader3D.attrs.color, loaderColor);
+	if (loaderColor && !isDefaultWhiteColor(loaderColor))
+		writeXmlAttr(attrs, PROJECT_XML_PROTOCOL.loader3D.attrs.color, loaderColor);
 	if (object.getClearOnPublish()) writeXmlAttr(attrs, PROJECT_XML_PROTOCOL.loader3D.attrs.clearOnPublish, 'true');
 }
 

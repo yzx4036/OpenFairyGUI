@@ -92,7 +92,12 @@ test('falls back to writing when detection is unavailable and warns once', async
 			directories: [],
 			files: [{ filePath: 'preserved.cs', content: 'write', mode: 'preserve' }],
 		},
-		{ info() {}, warn(message) { warnings.push(message); } },
+		{
+			info() {},
+			warn(message) {
+				warnings.push(message);
+			},
+		},
 	);
 
 	t.is(new TextDecoder().decode(files.get('preserved.cs')), 'write');

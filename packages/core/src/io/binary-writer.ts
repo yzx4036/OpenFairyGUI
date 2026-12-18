@@ -1,9 +1,11 @@
+import { BinaryFormatError } from './errors.js';
+import { COMPONENT_EXTENSION_TYPE_CODES as extTypeMap } from './component-extension-types.js';
 import { deflateRaw } from 'pako';
 import type { Document } from '../document.js';
 import type { Atlas } from '../properties/atlas.js';
 import type { Package } from '../properties/package.js';
 import type { ImageResource } from '../properties/image-resource.js';
-import { FGUI_MAGIC } from '../constants.js';
+import { FGUI_MAGIC, ProjectType } from '../constants.js';
 import { WriteBuffer } from './write-buffer.js';
 import { encodeComponent } from './component-encoder.js';
 import type { FileSystem } from './file-system.js';
@@ -50,12 +52,6 @@ interface BinaryDependency {
 	name: string;
 }
 
-interface RawBinarySlice {
-	buffer: ArrayBufferLike;
-	byteOffset: number;
-	byteLength: number;
-}
-
 interface BinarySpriteEntry {
 	itemId: string;
 	atlasId: string;
@@ -68,10 +64,6 @@ interface BinarySpriteEntry {
 	offsetY?: number;
 	originalWidth?: number;
 	originalHeight?: number;
-}
-
-interface PackageBinaryExtras extends Record<string, unknown> {
-	sprites?: BinarySpriteEntry[];
 }
 
 interface MovieClipFrameData {
@@ -110,19 +102,6 @@ interface FntData {
 	xadvance: number;
 	lineHeight: number;
 	glyphs: FntGlyphData[];
-}
-
-interface ComponentBinaryExtras extends Record<string, unknown> {
-	_rawBinary?: RawBinarySlice;
-	extensionType?: string;
-}
-
-interface PublishFileExtras extends Record<string, unknown> {
-	_publishedFile?: string;
-}
-
-interface ComponentWithExtensionType {
-	getExtensionType?(): string;
 }
 
 interface BinaryAtlasItem {
@@ -224,11 +203,11 @@ export class BinaryWriter {
 
 	async write(doc: Document, filePath: string, options: BinaryWriterOptions = {}): Promise<void> {
 		const packages = doc.getRoot().listPackages();
-		if (packages.length === 0) throw new Error('Document has no packages to write.');
+		if (packages.length === 0) throw new BinaryFormatError('Document has no packages to write.');
 
 		const idx = options.packageIndex ?? 0;
 		const pkg = packages[idx];
-		if (!pkg) throw new Error(`Package index ${idx} out of range (${packages.length} packages).`);
+		if (!pkg) throw new BinaryFormatError(`Package index ${idx} out of range (${packages.length} packages).`);
 		const data = this._serializePackage(doc, pkg, options);
 		await this._fs.writeFileRaw(filePath, data);
 	}
@@ -238,19 +217,27 @@ export class BinaryWriter {
 		const compressed = options.compressed ?? false;
 		const packageId = pkg.getId();
 		const packageName = pkg.getName();
+		const projectType = doc.getRoot().getProjectType();
+		const clockwiseAtlasRotation =
+			projectType === ProjectType.CocosCreator ||
+			projectType === ProjectType.Cocos2dx ||
+			projectType === ProjectType.Egret;
 
 		// --- Phase 1: collect all strings and build blocks into a data buffer ---
 		const data = new WriteBuffer(65536);
 
 		// Pre-register all strings we'll need
-		const extras = pkg.getExtras() as PackageBinaryExtras;
 		const context = options.packageContext;
 		const publishedResourceIds = context?.publishedResourceIds;
 		const includeBranches = context?.includeBranches ?? true;
 		const resources = sortResources(
-			pkg.listResources().filter((resource) =>
-				(!publishedResourceIds || publishedResourceIds.has(resource.getId()))
-				&& !(resource.propertyType === 'FontResource' && resource.isExternalFont())),
+			pkg
+				.listResources()
+				.filter(
+					(resource) =>
+						(!publishedResourceIds || publishedResourceIds.has(resource.getId())) &&
+						!(resource.propertyType === 'FontResource' && resource.isExternalFont()),
+				),
 		);
 		const dependencies: BinaryDependency[] = pkg
 			.listDependencies()
@@ -261,12 +248,16 @@ export class BinaryWriter {
 			.filter((dep) => !!dep.id);
 		const declaredBranchNames = pkg.listBranchNames();
 		const branchNames = includeBranches
-			? (declaredBranchNames.length > 0 ? declaredBranchNames : getPackageBranchNames(doc, resources))
+			? declaredBranchNames.length > 0
+				? declaredBranchNames
+				: getPackageBranchNames(doc, resources)
 			: [];
 		const branchItemIdsMap = buildBranchItemIdsMap(pkg, branchNames);
-		const publishedItemIdMap = new Map(resources.map((resource) => [resource.getId(), getPublishedItemId(resource, context)]));
+		const publishedItemIdMap = new Map(
+			resources.map((resource) => [resource.getId(), getPublishedItemId(resource, context)]),
+		);
 
-		// Collect sprites from Atlas/Sprite property nodes OR extras.sprites (BinaryReader round-trip)
+		// Collect sprites from formal Atlas/Sprite nodes.
 		const sprites: BinarySpriteEntry[] = [];
 
 		const atlases = pkg.listAtlases();
@@ -290,14 +281,11 @@ export class BinaryWriter {
 					});
 				}
 			}
-		} else if (extras.sprites) {
-			// From extras.sprites (BinaryReader round-trip)
-			sprites.push(...extras.sprites);
 		}
 
 		const pixelHitTests = resources
 			.filter((resource) => resource.propertyType === 'ImageResource')
-			.map((resource) => getPixelHitTestEntry(resource))
+			.map((resource) => getPixelHitTestEntry(resource, context))
 			.filter((entry): entry is PixelHitTestEntry => entry !== null);
 
 		// String table is built lazily during encoding via writeS/writeSEx calls.
@@ -342,12 +330,14 @@ export class BinaryWriter {
 			getHeight: () => atlas.getHeight?.() ?? 0,
 		}));
 		const allItems: BinaryPackageItem[] = [...resources, ...atlasItems];
-		const packageItemIds = new Set(allItems.map((item) => {
-			if ('getExtras' in item) {
-				return getPublishedItemId(item as PackageResource, context);
-			}
-			return item.getId();
-		}));
+		const packageItemIds = new Set(
+			allItems.map((item) => {
+				if (item.propertyType !== 'AtlasItem') {
+					return getPublishedItemId(item as PackageResource, context);
+				}
+				return item.getId();
+			}),
+		);
 		data.writeUint16(allItems.length);
 
 		for (const res of allItems) {
@@ -390,19 +380,22 @@ export class BinaryWriter {
 					data.writeInt32(getOptionalNumber(res, 'getWidth'));
 					data.writeInt32(getOptionalNumber(res, 'getHeight'));
 					data.writeBool(res.getSmoothing());
-					const frameData = _encodeMovieClipFrames({
-						interval: res.getInterval(),
-						swing: res.getSwing(),
-						repeatDelay: res.getRepeatDelay(),
-						frames: res.listFrames().map((frame) => ({
-							x: frame.getRectX(),
-							y: frame.getRectY(),
-							width: frame.getRectWidth(),
-							height: frame.getRectHeight(),
-							addDelay: frame.getAddDelay(),
-							spriteId: frame.getSpriteId() || null,
-						})),
-					}, data);
+					const frameData = _encodeMovieClipFrames(
+						{
+							interval: res.getInterval(),
+							swing: res.getSwing(),
+							repeatDelay: res.getRepeatDelay(),
+							frames: res.listFrames().map((frame) => ({
+								x: frame.getRectX(),
+								y: frame.getRectY(),
+								width: frame.getRectWidth(),
+								height: frame.getRectHeight(),
+								addDelay: frame.getAddDelay(),
+								spriteId: frame.getSpriteId() || null,
+							})),
+						},
+						data,
+					);
 					data.writeBuffer(frameData);
 					break;
 				}
@@ -452,21 +445,9 @@ export class BinaryWriter {
 					data.writeInt32(res.getWidth());
 					data.writeInt32(res.getHeight());
 					// Extension type: 0=None, 11=Label, 12=Button, 13=ComboBox, 14=ProgressBar, 15=Slider, 16=ScrollBar
-					const extTypeMap: Record<string, number> = {
-						Label: 11, Button: 12, ComboBox: 13,
-						ProgressBar: 14, Slider: 15, ScrollBar: 16,
-					};
-					const compExtras = res.getExtras() as ComponentBinaryExtras;
-					const extType = (res as ComponentWithExtensionType).getExtensionType?.() ?? compExtras.extensionType;
-					data.writeUint8(extType ? (extTypeMap[extType] ?? 0) : 0);
-					if (compExtras?._rawBinary && !res._isBinaryDirty()) {
-						// From BinaryReader round-trip: use stored raw binary
-						data.writeBuffer(toUint8Array(compExtras._rawBinary));
-					} else {
-						// From ProjectReader: encode property graph to binary
-						const encoded = encodeComponent(res, doc, pkg, version, data, context?.effectiveResourceIds);
-						data.writeBuffer(encoded);
-					}
+
+					data.writeUint8(extTypeMap[res.getExtensionType()] ?? 0);
+					data.writeBuffer(encodeComponent(res, doc, pkg, version, data, context?.effectiveResourceIds));
 					break;
 				}
 				case 'FontResource': {
@@ -478,27 +459,30 @@ export class BinaryWriter {
 					data.writeBool(res.getExported());
 					data.writeInt32(0); // width
 					data.writeInt32(0); // height
-					const glyphData = _encodeFontGlyphs({
-						hasFace: res.getTtf(),
-						colored: res.getTint(),
-						resizable: res.getAutoScale(),
-						hasChannel: res.getHasChannel(),
-						fontSize: res.getFontSize(),
-						xadvance: res.getXAdvance(),
-						lineHeight: res.getLineHeight(),
-						glyphs: res.listGlyphs().map((glyph) => ({
-							charId: glyph.getCharId() || glyph.getChar().codePointAt(0) || 0,
-							img: publishedItemIdMap.get(glyph.getImg()) ?? (glyph.getImg() || null),
-							x: glyph.getX(),
-							y: glyph.getY(),
-							xoffset: glyph.getXOffset(),
-							yoffset: glyph.getYOffset(),
-							width: glyph.getWidth(),
-							height: glyph.getHeight(),
-							xadvance: glyph.getAdvance(),
-							channel: glyph.getChannel(),
-						})),
-					}, data);
+					const glyphData = _encodeFontGlyphs(
+						{
+							hasFace: res.getTtf(),
+							colored: res.getTint(),
+							resizable: res.getAutoScale(),
+							hasChannel: res.getHasChannel(),
+							fontSize: res.getFontSize(),
+							xadvance: res.getXAdvance(),
+							lineHeight: res.getLineHeight(),
+							glyphs: res.listGlyphs().map((glyph) => ({
+								charId: glyph.getCharId() || glyph.getChar().codePointAt(0) || 0,
+								img: publishedItemIdMap.get(glyph.getImg()) ?? (glyph.getImg() || null),
+								x: glyph.getX(),
+								y: glyph.getY(),
+								xoffset: glyph.getXOffset(),
+								yoffset: glyph.getYOffset(),
+								width: glyph.getWidth(),
+								height: glyph.getHeight(),
+								xadvance: glyph.getAdvance(),
+								channel: glyph.getChannel(),
+							})),
+						},
+						data,
+					);
 					data.writeBuffer(glyphData);
 					break;
 				}
@@ -558,7 +542,13 @@ export class BinaryWriter {
 			// v2 extra fields per item
 			if (version >= 2) {
 				const branchName = includeBranches ? getItemBranchName(res) : '';
-				const branchItemIds = includeBranches ? getItemBranchItemIds(res, branchNames, branchItemIdsMap) : [];
+				const branchItemIds = includeBranches
+					? getItemBranchItemIds(res, branchNames, branchItemIdsMap)
+					: 'getId' in res &&
+							typeof res.getId === 'function' &&
+							res.getId() !== getPublishedItemId(res, context)
+						? [res.getId()]
+						: [];
 				data.writeSEx(branchName || null);
 				data.writeUint8(branchItemIds.length);
 				for (const branchItemId of branchItemIds) {
@@ -605,14 +595,17 @@ export class BinaryWriter {
 				// - trimmed sprites keep offset + original size
 				// - fully transparent direct-output package items keep a 0x0 rect with original size
 				// - generated movieclip frame sprites only emit this payload when they carry trim offsets
-				const originalWidth = ow || (sp.rotated ? sp.h : sp.w);
-				const originalHeight = oh || (sp.rotated ? sp.w : sp.h);
-				const hasOriginal = (isPackageItemSprite && sp.rotated)
-					|| ox !== 0
-					|| oy !== 0
-					|| originalWidth !== (sp.rotated ? sp.h : sp.w)
-					|| originalHeight !== (sp.rotated ? sp.w : sp.h)
-					|| isZeroSizedDirectOutput;
+				const unrotatedWidth = sp.rotated && !clockwiseAtlasRotation ? sp.h : sp.w;
+				const unrotatedHeight = sp.rotated && !clockwiseAtlasRotation ? sp.w : sp.h;
+				const originalWidth = ow || unrotatedWidth;
+				const originalHeight = oh || unrotatedHeight;
+				const hasOriginal =
+					(isPackageItemSprite && sp.rotated) ||
+					ox !== 0 ||
+					oy !== 0 ||
+					originalWidth !== unrotatedWidth ||
+					originalHeight !== unrotatedHeight ||
+					isZeroSizedDirectOutput;
 				data.writeBool(hasOriginal);
 				if (hasOriginal) {
 					data.writeInt32(ox);
@@ -733,19 +726,16 @@ export class BinaryWriter {
  *
  * @internal
  */
-function _encodeMovieClipFrames(
-	jtaData: MovieClipFrameData,
-	parentBuf: WriteBuffer,
-): Uint8Array {
+function _encodeMovieClipFrames(jtaData: MovieClipFrameData, parentBuf: WriteBuffer): Uint8Array {
 	const buf = new WriteBuffer(1024, parentBuf);
 
 	// Index table: 2 blocks, uint32 offsets
 	const indexTablePos = buf.pos;
-	buf.writeUint8(2);   // segCount
-	buf.writeUint8(0);   // useShort = false (uint32 offsets)
+	buf.writeUint8(2); // segCount
+	buf.writeUint8(0); // useShort = false (uint32 offsets)
 	const offsetsPos = buf.pos;
-	buf.writeUint32(0);  // block 0 offset placeholder
-	buf.writeUint32(0);  // block 1 offset placeholder
+	buf.writeUint32(0); // block 0 offset placeholder
+	buf.writeUint32(0); // block 1 offset placeholder
 
 	// Block 0: global animation settings
 	const block0Offset = buf.pos - indexTablePos;
@@ -759,7 +749,7 @@ function _encodeMovieClipFrames(
 
 	for (const frame of jtaData.frames) {
 		const frameStart = buf.pos;
-		buf.writeInt16(0); // placeholder for chunk size
+		buf.writeUint16(0); // placeholder for chunk size
 
 		buf.writeInt32(frame.x);
 		buf.writeInt32(frame.y);
@@ -772,7 +762,7 @@ function _encodeMovieClipFrames(
 		const frameEnd = buf.pos;
 		const saved = buf.pos;
 		buf.pos = frameStart;
-		buf.writeInt16(frameEnd - frameStart - 2);
+		buf.writeUint16(frameEnd - frameStart - 2);
 		buf.pos = saved;
 	}
 
@@ -795,10 +785,7 @@ function _encodeMovieClipFrames(
  *
  * @internal
  */
-function _encodeFontGlyphs(
-	fntData: FntData,
-	parentBuf: WriteBuffer,
-): Uint8Array {
+function _encodeFontGlyphs(fntData: FntData, parentBuf: WriteBuffer): Uint8Array {
 	const buf = new WriteBuffer(2048, parentBuf);
 
 	// Index table: 2 blocks, uint32 offsets
@@ -825,7 +812,7 @@ function _encodeFontGlyphs(
 
 	for (const glyph of fntData.glyphs) {
 		const glyphStart = buf.pos;
-		buf.writeInt16(0); // placeholder for chunk size
+		buf.writeUint16(0); // placeholder for chunk size
 
 		buf.writeUint16(glyph.charId);
 		buf.writeS(glyph.img);
@@ -841,7 +828,7 @@ function _encodeFontGlyphs(
 		const glyphEnd = buf.pos;
 		const saved = buf.pos;
 		buf.pos = glyphStart;
-		buf.writeInt16(glyphEnd - glyphStart - 2);
+		buf.writeUint16(glyphEnd - glyphStart - 2);
 		buf.pos = saved;
 	}
 
@@ -855,13 +842,15 @@ function _encodeFontGlyphs(
 	return buf.toUint8Array();
 }
 
-function getPublishedFileName(resource: {
-	getId(): string;
-	getFile(): string;
-	getExtras?(): Record<string, unknown> | undefined;
-}, context?: BinaryPackageEncodingContext): string {
-	const extras = (resource.getExtras?.() as PublishFileExtras | undefined) ?? {};
-	return context?.publishedFiles.get(resource.getId()) ?? extras._publishedFile ?? resource.getFile();
+function getPublishedFileName(
+	resource: {
+		getId(): string;
+		getFile(): string;
+		getPublishedFile?(): string;
+	},
+	context?: BinaryPackageEncodingContext,
+): string {
+	return context?.publishedFiles.get(resource.getId()) ?? (resource.getPublishedFile?.() || resource.getFile());
 }
 
 function getPublishedItemId(item: { getId(): string }, context?: BinaryPackageEncodingContext): string {
@@ -875,14 +864,12 @@ function getItemBranchName(item: BinaryPackageItem): string {
 
 function getPackageBranchNames(doc: Document, resources: PackageResource[]): string[] {
 	const packageBranchNames = new Set(
-		resources
-			.map((resource) => getItemBranchName(resource))
-			.filter((branchName) => !!branchName),
+		resources.map((resource) => getItemBranchName(resource)).filter((branchName) => !!branchName),
 	);
 	const rootBranchNames = doc.getRoot().listBranches();
 	const unknownBranchName = [...packageBranchNames].find((branchName) => !rootBranchNames.includes(branchName));
 	if (unknownBranchName) {
-		throw new Error(`Package resource references unknown branch "${unknownBranchName}".`);
+		throw new BinaryFormatError(`Package resource references unknown branch "${unknownBranchName}".`);
 	}
 	return rootBranchNames.filter((branchName) => packageBranchNames.has(branchName));
 }
@@ -926,7 +913,9 @@ function getItemBranchItemIds(
 	const explicitBranchItemIds = branchAware.getBranchItemIds?.() ?? [];
 	if (branchNames.length === 0) {
 		if (explicitBranchItemIds.length > 0) {
-			return explicitBranchItemIds.find((value) => !!value) ? [explicitBranchItemIds.find((value) => !!value) ?? ''] : [];
+			return explicitBranchItemIds.find((value) => !!value)
+				? [explicitBranchItemIds.find((value) => !!value) ?? '']
+				: [];
 		}
 		if (getItemBranchName(item)) return [];
 		const inferred = branchItemIdsMap.get(buildBranchResourceKey(item));
@@ -966,17 +955,12 @@ function getItemHighResolutionItemIds(
 }
 
 function getAtlasId(atlas: Atlas): string {
+	const name = atlas.getName()?.trim();
+	if (name && /^atlas(?:_[^\s]+|\d+)$/u.test(name)) return name;
 	return `atlas${atlas.getIndex()}`;
 }
 
-function toUint8Array(raw: RawBinarySlice): Uint8Array {
-	return new Uint8Array(raw.buffer, raw.byteOffset, raw.byteLength);
-}
-
-function getOptionalNumber(
-	value: SizeLike,
-	key: 'getWidth' | 'getHeight',
-): number {
+function getOptionalNumber(value: SizeLike, key: 'getWidth' | 'getHeight'): number {
 	const getter = value[key];
 	return getter?.call(value) ?? 0;
 }
@@ -988,11 +972,14 @@ function getOptionalStringId(item: BinaryPackageItem): string {
 	return '';
 }
 
-function getPixelHitTestEntry(resource: PackageResource): PixelHitTestEntry | null {
+function getPixelHitTestEntry(
+	resource: PackageResource,
+	context?: BinaryPackageEncodingContext,
+): PixelHitTestEntry | null {
 	const payload = (resource as ImageResource).getPixelHitTestData();
 	if (!payload) return null;
 	return {
-		itemId: resource.getId(),
+		itemId: getPublishedItemId(resource, context),
 		pixelWidth: payload.pixelWidth,
 		scaleDenominator: payload.scaleDenominator,
 		pixels: payload.pixels,

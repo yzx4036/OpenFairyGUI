@@ -1,8 +1,15 @@
-import { assertDocumentPaths, assertSafeRestoreSegment, imageFileName, replaceLooseResourceBaseName, resourceInstanceFileName, type RestoreResource } from './restore-internals/resource-paths.js';
+import { BinaryReader } from '@openfairygui/core/project-io';
+import {
+	assertDocumentPaths,
+	assertSafeRestoreSegment,
+	imageFileName,
+	replaceLooseResourceBaseName,
+	resourceInstanceFileName,
+	type RestoreResource,
+} from './restore-internals/resource-paths.js';
 import { synthesizeLooseSkeletonResources, initializeRestoredResourceRelations } from './restore-internals/skeleton.js';
 import { restoreAssets } from './restore-internals/asset-output.js';
 import {
-	BinaryReader,
 	type Document,
 	type FileSystem,
 	generateId,
@@ -33,12 +40,14 @@ import {
 
 export interface RestoreImageCropInput {
 	sourcePath: string;
+	alphaSourcePath?: string;
 	outputPath: string;
 	left: number;
 	top: number;
 	width: number;
 	height: number;
 	rotated: boolean;
+	clockwiseRotated?: boolean;
 	offsetX: number;
 	offsetY: number;
 	expectedWidth: number;
@@ -64,7 +73,11 @@ export interface RestoreResult {
 	warnings: string[];
 }
 
-export interface RestoreFileSystem extends Pick<FileSystem, 'readFile' | 'readFileRaw' | 'writeFile' | 'writeFileRaw' | 'mkdir' | 'exists' | 'join' | 'dirname'> {
+export interface RestoreFileSystem
+	extends Pick<
+		FileSystem,
+		'readFile' | 'readFileRaw' | 'writeFile' | 'writeFileRaw' | 'mkdir' | 'exists' | 'join' | 'dirname'
+	> {
 	readdir(path: string): Promise<string[]>;
 	isFile(path: string): Promise<boolean>;
 	resolvePath(path: string): string | Promise<string>;
@@ -93,6 +106,18 @@ function inferPackageName(fileName: string): string {
 	if (/_fui\.bytes$/i.test(fileName)) return fileName.replace(/_fui\.bytes$/i, '');
 	if (/\.fui$/i.test(fileName)) return fileName.replace(/\.fui$/i, '');
 	return fileName.replace(/\.bin$/i, '');
+}
+
+function inferPublishedFileExtension(binaryPaths: string[], projectType: number): string {
+	for (const binaryPath of binaryPaths) {
+		const name = basename(binaryPath);
+		if (/_fui\.bytes$/i.test(name)) return 'bytes';
+		if (/\.fui$/i.test(name)) return 'fui';
+		if (/\.bin$/i.test(name)) return 'bin';
+	}
+	if (projectType === ProjectType.Unity) return 'bytes';
+	if (projectType === ProjectType.CocosCreator) return 'bin';
+	return 'fui';
 }
 
 export async function restore(options: RestoreOptions): Promise<RestoreResult> {
@@ -143,7 +168,9 @@ export async function restore(options: RestoreOptions): Promise<RestoreResult> {
 			const nestedPath = options.fs.join(dirPath, nestedName);
 			const resolvedNestedPath = await Promise.resolve(options.fs.resolvePath(nestedPath));
 			if (!isPathWithin(resolvedSourceRoot, resolvedNestedPath)) {
-				throw new Error(`restore: Published artifact resolves outside the input directory: ${name}/${nestedName}`);
+				throw new Error(
+					`restore: Published artifact resolves outside the input directory: ${name}/${nestedName}`,
+				);
 			}
 			if (await options.fs.isFile(nestedPath)) binaryPaths.push(nestedPath);
 		}
@@ -167,14 +194,18 @@ export async function restore(options: RestoreOptions): Promise<RestoreResult> {
 	const stagingProjectPath = options.fs.join(stagingDir, basename(outputProjectPath));
 	const warnings: string[] = [];
 	try {
-		await restorer.write(document, {
-			binaryPaths,
-			sourceDir,
-			outputProjectPath: stagingProjectPath,
-			projectType: options.projectType,
-			cropImage: options.cropImage,
-			extractImage: options.extractImage,
-		}, warnings);
+		await restorer.write(
+			document,
+			{
+				binaryPaths,
+				sourceDir,
+				outputProjectPath: stagingProjectPath,
+				projectType: options.projectType,
+				cropImage: options.cropImage,
+				extractImage: options.extractImage,
+			},
+			warnings,
+		);
 		const cleanupWarning = await commitRestoreOutput(stagingDir, outputDir, options.fs);
 		if (cleanupWarning) warnings.push(cleanupWarning);
 	} catch (error) {
@@ -196,7 +227,7 @@ class RestoreWorkflow {
 		const reader = new BinaryReader(this._fs);
 		const doc = await reader.readMany(options.binaryPaths);
 		assertDocumentPaths(doc);
-		this._initializeProjectDefaults(doc, options.projectType);
+		this._initializeProjectDefaults(doc, options.projectType, options.binaryPaths);
 		this._initializeImageFileNames(doc);
 		this._initializeLooseResourceFileNames(doc);
 		assertDocumentPaths(doc);
@@ -218,15 +249,16 @@ class RestoreWorkflow {
 		await restoreAssets(this._fs, doc, options, warnings);
 	}
 
-	private _initializeProjectDefaults(doc: Document, projectType?: number): void {
+	private _initializeProjectDefaults(doc: Document, projectType?: number, binaryPaths: string[] = []): void {
+		const resolvedProjectType = projectType ?? ProjectType.Unity;
 		doc.getRoot()
 			.setProjectId(generateId())
-			.setProjectType(projectType ?? ProjectType.Unity)
+			.setProjectType(resolvedProjectType)
 			.setVersion('3.0')
 			.setSettings({
 				publish: {
 					binaryFormat: true,
-					fileExtension: 'bytes',
+					fileExtension: inferPublishedFileExtension(binaryPaths, resolvedProjectType),
 					compressDesc: false,
 				},
 				common: {},
@@ -257,8 +289,14 @@ class RestoreWorkflow {
 	private _initializeLooseResourceFileNames(doc: Document): void {
 		for (const pkg of doc.getRoot().listPackages()) {
 			for (const resource of pkg.listResources()) {
-				if (resource.propertyType !== 'MiscResource' && resource.propertyType !== 'SpineResource'
-					&& resource.propertyType !== 'DragonBonesResource' && resource.propertyType !== 'SoundResource') continue;
+				if (
+					resource.propertyType !== 'MiscResource' &&
+					resource.propertyType !== 'SwfResource' &&
+					resource.propertyType !== 'SpineResource' &&
+					resource.propertyType !== 'DragonBonesResource' &&
+					resource.propertyType !== 'SoundResource'
+				)
+					continue;
 				const current = resource.getFile() ?? '';
 				if (!current) continue;
 				const normalized = replaceLooseResourceBaseName(resource, current);
@@ -271,7 +309,11 @@ class RestoreWorkflow {
 		for (const pkg of doc.getRoot().listPackages()) {
 			for (const component of pkg.listComponents()) {
 				for (const child of component.listChildren()) {
-					if (!(child instanceof GComponent || child instanceof GImage || child instanceof GMovieClip) || child.getFileName()) continue;
+					if (
+						!(child instanceof GComponent || child instanceof GImage || child instanceof GMovieClip) ||
+						child.getFileName()
+					)
+						continue;
 					const resource = this._resolveDisplayObjectResource(doc, pkg, child);
 					const fileName = resource ? resourceInstanceFileName(resource) : '';
 					if (fileName) child.setFileName(fileName);
@@ -287,10 +329,7 @@ class RestoreWorkflow {
 	): RestoreResource | null {
 		const src = child.getSrc() ?? '';
 		if (!src) return null;
-		const targetPackage = child.getPackageId()
-			? doc.getRoot().getPackageById(child.getPackageId() ?? '')
-			: pkg;
+		const targetPackage = child.getPackageId() ? doc.getRoot().getPackageById(child.getPackageId() ?? '') : pkg;
 		return targetPackage?.getResourceById(src) ?? null;
 	}
-
 }

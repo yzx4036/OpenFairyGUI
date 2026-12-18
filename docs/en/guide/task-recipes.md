@@ -5,8 +5,8 @@ Complete [environment and reference checks](./development.md), then follow only 
 ## Shared verification
 
 ```bash
-pnpm check:fast --base origin/next --list
-pnpm check:fast --base origin/next
+pnpm check:fast --base origin/main --list
+pnpm check:fast --base origin/main
 ```
 
 Use the same actual target branch in both commands. The plan includes downstream tests and documentation review hints; fast checks are not full regression. Use `pnpm docs:check` for ordinary documentation changes. Use `pnpm check:ci` for broad changes, package-specific requirements or full CI reproduction, without first repeating fast checks. After changing public types, MCP metadata, per-code guidance or installed documentation, run `pnpm contracts:generate` before checking drift. Never hand-edit snapshots, dist or API pages. Test files below are entrypoints, not replacements for the impact-selected suite.
@@ -20,7 +20,7 @@ Use the same actual target branch in both commands. The plan includes downstream
 ## Add a UAM operation
 
 1. Define formal input and selectors in `packages/core/src/uam/transaction-contracts.ts`; inspect the support scope in `model.ts`. Reuse similar operations without MCP-specific grammar.
-2. Trace the stable `transaction.ts` facade into `transaction-preflight.ts` and the existing UAM-native / Document paths (`transaction-uam-apply.ts`, `transaction-document-apply.ts`), changing only applicable paths. Under `packages/core/src/uam/preflight/`, locate settings, display, behaviors, resources or resource-folders by invariant; lifecycle owns ordered structural projection and projected-state owns final reference checks. Preserve input immutability on failure, sourceBytes, batch ordering, diagnostic ordering and reference constraints. Support checking is not full execution preview.
+2. Trace the stable `transaction.ts` facade into `transaction-preflight.ts` and the existing UAM-native / Document paths (`transaction-uam-apply.ts`, `transaction-document-apply.ts`), changing only applicable paths. Keep the envelope table in `preflight/operation-shape.ts` in step with operation fields (type checking rejects omissions), giving snapshot payload fields their owning domain code; after changing UAM model or operation types, run `pnpm contracts:generate` to update the generated payload table. Under `packages/core/src/uam/preflight/`, locate settings, display, behaviors, resources or resource-folders by invariant; lifecycle owns ordered structural projection and projected-state owns final reference checks. Preserve input immutability on failure, sourceBytes, batch ordering, diagnostic ordering and reference constraints. Support checking is not full execution preview.
 3. Start from `packages/core/test/uam-transaction-support.test.ts`, `uam-transaction-apply.test.ts` and `uam-transaction-lifecycle.test.ts` for success, invalid selectors, same-batch dependencies and atomic failure. New diagnostics require Core types and ownership/recovery guidance in `packages/backend/src/diagnostics.ts`. Generate [contracts](./contracts.md), then check Backend preview, save/reread and MCP wire bytes.
 
 ## Add a Backend method
@@ -32,8 +32,10 @@ Use the same actual target branch in both commands. The plan includes downstream
 ## Add or change an MCP tool
 
 1. Backend must already own the method. Update method mapping, read/write/destructive annotations, host-field exclusions and input budgets in `packages/mcp/src/tool-metadata.ts`; follow the existing dispatch in `tool-handler.ts`. `tool-definitions.ts` assembles generated schemas, not handwritten operation unions or broad result types.
-2. Generate and check contracts; update resources/prompts when needed. Annotations do not grant authority or weaken roots, revision or byte budgets. MCP does not gain publish/restore host execution.
+2. Generate and check contracts; update resources/prompts when needed. Annotations do not grant authority or weaken roots, revision or byte budgets. Backend mappings do not gain publish/restore authority; a separate opt-in publish tool delegates to an explicitly authorized host callback.
 3. Use `packages/mcp/test/backend-tool-mapping.integration.test.ts`, `contract-schemas.integration.test.ts` and `stdio-smoke.integration.test.ts` for discovery, malformed input, structured errors and actual calls. Verify installed entrypoints with the [public stdio example and tarball consumer](./examples.md). stdout carries protocol only; do not assume an HTTP port.
+
+Optional host publishing is registered only through the explicit factory `publish` callback. It is separate from Backend method mapping; host authorization, output confinement and plugin policy remain required. Default stdio has no publishing tool. Tool-only clients read the installed corpus with `openfairygui_docs_read`.
 
 ## Diagnose publishing and limited recovery
 

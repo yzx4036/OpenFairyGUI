@@ -2,25 +2,82 @@ import test from 'ava';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { createNodeBackendFileSystem } from '../src/node.js';
+import type { BackendContext } from '../src/services/context.js';
 import { createBackendFixtureProject, createBackendRuntime, createTempBackendProject } from './helpers.js';
 
 test('an unreadable asset directory cannot become a writable empty session', async (t) => {
 	const fixture = await createTempBackendProject();
 	t.teardown(() => fixture.cleanup());
 	const base = createNodeBackendFileSystem();
-	const runtime = createBackendRuntime({ fileSystem: { ...base, readdir: async (directory) => {
-		if (directory === path.join(fixture.rootDir, 'assets')) throw Object.assign(new Error('permission denied'), { code: 'EACCES' });
-		return base.readdir(directory);
-	} } });
+	const runtime = createBackendRuntime({
+		fileSystem: {
+			...base,
+			readdir: async (directory) => {
+				if (directory === path.join(fixture.rootDir, 'assets'))
+					throw Object.assign(new Error('permission denied'), { code: 'EACCES' });
+				return base.readdir(directory);
+			},
+		},
+	});
 	const opened = await runtime.openSession({ projectPath: fixture.fairyPath });
 	t.true(opened.ok);
 	if (!opened.ok) return;
 	t.is(opened.data.uamFidelity, 'unsupported');
+	t.is(opened.data.uamFidelityReport?.reason, 'incomplete_read');
+	t.is(opened.data.uamFidelityReport?.totalDiffCount, 0);
+	t.deepEqual(opened.data.uamFidelityReport?.diffs, []);
 	const saved = await runtime.materializeSession({ sessionId: opened.data.sessionId });
 	t.false(saved.ok);
-	if (!saved.ok) t.is(saved.error.code, 'uam_fidelity_unsupported');
+	if (!saved.ok) {
+		t.is(saved.error.code, 'uam_fidelity_unsupported');
+		if (saved.error.code === 'uam_fidelity_unsupported') {
+			t.is(saved.error.fidelityReport?.reason, 'incomplete_read');
+		}
+		t.is(saved.meta.diagnostics[0]?.code, 'uam_fidelity_unsupported');
+	}
 	t.true((await fs.stat(path.join(fixture.rootDir, 'assets', 'Main', 'MainView.xml'))).isFile());
 	await runtime.closeSession({ sessionId: opened.data.sessionId });
+});
+
+test('unsupported UAM fidelity rejects dirty saves and materialization before writing', async (t) => {
+	const fixture = await createTempBackendProject();
+	t.teardown(() => fixture.cleanup());
+	const runtime = createBackendRuntime();
+	const opened = await runtime.openSession({ projectPath: fixture.fairyPath });
+	t.true(opened.ok);
+	if (!opened.ok) return;
+	const sessionId = opened.data.sessionId;
+	t.teardown(() => runtime.closeSession({ sessionId }).then(() => undefined));
+	const applied = await runtime.applyTransaction({
+		sessionId,
+		expectedRevision: 0,
+		operations: [
+			{ kind: 'setResourceFavorite', selector: { packageId: 'pkg001', resourceId: 'img001' }, favorite: true },
+		],
+	});
+	t.true(applied.ok);
+	if (!applied.ok) return;
+	// Fidelity is computed once on open; force the guard to exercise the write paths it protects.
+	(runtime as unknown as { context: BackendContext }).context.sessions.get(sessionId)!.uamFidelity = 'unsupported';
+	const snapshot = async () => {
+		const files = await fs.readdir(fixture.rootDir, { recursive: true, withFileTypes: true });
+		return Promise.all(
+			files
+				.filter((entry) => entry.isFile())
+				.map(async (entry) => {
+					const filePath = path.join(entry.parentPath, entry.name);
+					return [path.relative(fixture.rootDir, filePath), await fs.readFile(filePath)] as const;
+				}),
+		);
+	};
+	const before = await snapshot();
+	const saved = await runtime.saveSession({ sessionId, expectedRevision: applied.data.revision });
+	t.false(saved.ok);
+	if (!saved.ok) t.is(saved.error.code, 'uam_fidelity_unsupported');
+	const materialized = await runtime.materializeSession({ sessionId, expectedRevision: applied.data.revision });
+	t.false(materialized.ok);
+	if (!materialized.ok) t.is(materialized.error.code, 'uam_fidelity_unsupported');
+	t.deepEqual(await snapshot(), before);
 });
 
 test.serial('Node lock read failures keep the session retryable and block a second owner', async (t) => {
@@ -36,7 +93,8 @@ test.serial('Node lock read failures keep the session retryable and block a seco
 	const readFile = fs.readFile;
 	for (const code of ['EIO', 'EACCES']) {
 		fs.readFile = ((...args: Parameters<typeof fs.readFile>) => {
-			if (args[0] === lockPath) return Promise.reject(Object.assign(new Error('injected lock read failure'), { code }));
+			if (args[0] === lockPath)
+				return Promise.reject(Object.assign(new Error('injected lock read failure'), { code }));
 			return readFile(...args);
 		}) as typeof fs.readFile;
 		try {
@@ -90,12 +148,17 @@ test('a locked file session rejects storage rebinding before writing the new tar
 	t.true(opened.ok);
 	if (!opened.ok) return;
 	const target = path.join(fixture.rootDir, 'other', 'Other.fairy');
-	const result = await runtime.materializeSession({ sessionId: opened.data.sessionId, storage: { fileSystem, fairyPath: target } });
+	const result = await runtime.materializeSession({
+		sessionId: opened.data.sessionId,
+		storage: { fileSystem, fairyPath: target },
+	});
 	t.false(result.ok);
 	if (!result.ok) t.is(result.error.code, 'path_policy_violation');
 	await t.throwsAsync(fs.stat(path.dirname(target)), { code: 'ENOENT' });
 	const session = runtime.getSession({ sessionId: opened.data.sessionId });
-	t.true(session.ok && session.data.lockHeld && session.data.canonicalProjectPath === opened.data.canonicalProjectPath);
+	t.true(
+		session.ok && session.data.lockHeld && session.data.canonicalProjectPath === opened.data.canonicalProjectPath,
+	);
 	t.false((await createBackendRuntime().openSession({ projectPath: fixture.fairyPath })).ok);
 	t.true((await runtime.closeSession({ sessionId: opened.data.sessionId })).ok);
 });
@@ -125,11 +188,17 @@ test('openSession -> getSession -> closeSession reports revision and dirty state
 		t.is(outline.meta.stage, 'read');
 		t.is(outline.data.revision, 0);
 		t.is(outline.data.projectId, 'backend-p0');
-		t.deepEqual(outline.data.packages.map((pkg) => [pkg.id, pkg.name]), [['pkg001', 'Main']]);
+		t.deepEqual(
+			outline.data.packages.map((pkg) => [pkg.id, pkg.name]),
+			[['pkg001', 'Main']],
+		);
 		t.deepEqual(outline.data.packages[0]?.folders, [{ branch: '', path: '/images/' }]);
 		t.deepEqual(
 			outline.data.packages[0]?.resources.map((resource) => [resource.id, resource.kind]),
-			[['img001', 'image'], ['cmp001', 'component']],
+			[
+				['img001', 'image'],
+				['cmp001', 'component'],
+			],
 		);
 		t.deepEqual(
 			outline.data.packages[0]?.resources.find((resource) => resource.id === 'cmp001')?.component?.displayList,

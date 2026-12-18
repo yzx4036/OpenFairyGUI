@@ -85,3 +85,8 @@ Backend 的 `validateSession({ sessionId })` 验证当前 revision 的 authorita
 | Backend `validateSession` | 当前已提交到会话的工程是否有效，已有读取/源文件检查是否完整 | 不预演待执行操作，不保存或发布 |
 
 安全编辑先通过 `queryEntity` 获取当前属性和 revision，再预演、正式 apply、验证并保存；正式 apply 和 save 仍各自检查 revision。预演失败沿用 Core/Functions 的事务诊断，不能把支持检查通过或预演成功当作工程验证报告。参数与只读边界见[契约指南](./guide/contracts.md#预演一次事务)。
+
+
+Node 文件会话按真实文件身份规范化路径，浏览器存储使用声明的 `caseSensitivePaths`。工程路径检查覆盖 `.fairy`、设置与资源目录，不扫描无关根目录内容。`maxSessions` 限制打开及正在打开的会话，`idleSessionTimeoutMs` 仅自动关闭干净且无正在执行操作的空闲会话；脏会话需要显式保存或关闭。保存失败应检查 `diskMayBePartiallyUpdated` 与 `recoveryPaths`，成功但清理失败应检查 `save_backup_retained` 警告。
+
+Node 会话锁通过基于 `O_CREAT | O_EXCL` 的独占锁文件（记录同主机名、`pid` 与 `processStartTime`）与 `process.kill(pid, 0)` 存活探测识别同机失活锁，不派生外部操作系统进程身份探针（如 `powershell.exe` / `ps`）。当 `pid` 与当前进程相同时会核对 `processStartTime` 以识别同 PID 复用；对于其他主机或仍通过 `kill(pid, 0)` 探测存活的外部 PID，锁会保持占用直到对应进程退出。

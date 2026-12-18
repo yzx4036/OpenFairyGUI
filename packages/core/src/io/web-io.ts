@@ -1,3 +1,4 @@
+import { ProjectIOError } from './errors.js';
 import type { Document } from '../document.js';
 import type { FileSystem } from './file-system.js';
 import { ProjectReader, type ProjectReadOptions, type ProjectReadResult } from './project-reader.js';
@@ -39,7 +40,20 @@ function isCoreFileSystem(value: FileSystem | WebIOOptions): value is FileSystem
 }
 
 function normalizePath(path: string): string {
-	return path.replace(/\\/g, '/').replace(/\/+/g, '/').replace(/^\.\/+/, '').replace(/^\/+/, '').replace(/\/+$/, '');
+	const raw = path.replace(/\\/g, '/');
+	const segments: string[] = [];
+	for (const segment of raw.split('/')) {
+		if (!segment || segment === '.') continue;
+		if (segment === '..') {
+			if (segments.length === 0) {
+				throw new ProjectIOError(`WebIO path escapes root directory: ${path}`);
+			}
+			segments.pop();
+			continue;
+		}
+		segments.push(segment);
+	}
+	return segments.join('/');
 }
 
 function splitPath(path: string): string[] {
@@ -96,13 +110,23 @@ export function createFileSystemAccessFileSystem(root: FileSystemAccessDirectory
 		},
 		async writeFile(path: string, content: string): Promise<void> {
 			const writable = await (await getFile(root, path, { create: true })).createWritable();
-			await writable.write(content);
-			await writable.close();
+			try {
+				await writable.write(content);
+				await writable.close();
+			} catch (error) {
+				await (writable as { abort?(): Promise<void> }).abort?.().catch(() => undefined);
+				throw error;
+			}
 		},
 		async writeFileRaw(path: string, data: Uint8Array): Promise<void> {
 			const writable = await (await getFile(root, path, { create: true })).createWritable();
-			await writable.write(data);
-			await writable.close();
+			try {
+				await writable.write(data);
+				await writable.close();
+			} catch (error) {
+				await (writable as { abort?(): Promise<void> }).abort?.().catch(() => undefined);
+				throw error;
+			}
 		},
 		async mkdir(path: string): Promise<void> {
 			await getDirectory(root, path, { create: true });
@@ -125,7 +149,9 @@ export function createFileSystemAccessFileSystem(root: FileSystemAccessDirectory
 				}
 				return names;
 			}
-			throw new Error('FileSystemDirectoryHandle-like object must provide entries() or values() for readdir().');
+			throw new ProjectIOError(
+				'FileSystemDirectoryHandle-like object must provide entries() or values() for readdir().',
+			);
 		},
 		async exists(path: string): Promise<boolean> {
 			try {
@@ -136,12 +162,14 @@ export function createFileSystemAccessFileSystem(root: FileSystemAccessDirectory
 				try {
 					await parent.getFileHandle(name);
 					return true;
-				} catch {
+				} catch (error) {
+					if (!['NotFoundError', 'TypeMismatchError'].includes((error as Error).name)) throw error;
 					await parent.getDirectoryHandle(name);
 					return true;
 				}
-			} catch {
-				return false;
+			} catch (error) {
+				if (['NotFoundError', 'TypeMismatchError'].includes((error as Error).name)) return false;
+				throw error;
 			}
 		},
 		async unlink(path: string): Promise<void> {
@@ -149,7 +177,9 @@ export function createFileSystemAccessFileSystem(root: FileSystemAccessDirectory
 			if (!fileName) throw missingPathError(path);
 			const parent = await getDirectory(root, dirname(path));
 			if (!parent.removeEntry) {
-				throw new Error('FileSystemDirectoryHandle-like object must provide removeEntry() for source cleanup.');
+				throw new ProjectIOError(
+					'FileSystemDirectoryHandle-like object must provide removeEntry() for source cleanup.',
+				);
 			}
 			await parent.removeEntry(fileName);
 		},
@@ -158,7 +188,9 @@ export function createFileSystemAccessFileSystem(root: FileSystemAccessDirectory
 			if (!dirName) throw missingPathError(path);
 			const parent = await getDirectory(root, dirname(path));
 			if (!parent.removeEntry) {
-				throw new Error('FileSystemDirectoryHandle-like object must provide removeEntry() for folder cleanup.');
+				throw new ProjectIOError(
+					'FileSystemDirectoryHandle-like object must provide removeEntry() for folder cleanup.',
+				);
 			}
 			await parent.removeEntry(dirName);
 		},

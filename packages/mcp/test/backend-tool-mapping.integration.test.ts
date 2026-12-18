@@ -43,9 +43,15 @@ test('MCP P0 tool definitions exactly map backend P2 methods', (t) => {
 
 	const mappedMethods = OPENFAIRYGUI_BACKEND_TOOL_DEFINITIONS.map((definition) => definition.backendMethod);
 	t.deepEqual(mappedMethods, [...capabilities.data.methods]);
-	t.deepEqual(OPENFAIRYGUI_BACKEND_TOOL_DEFINITIONS.map((definition) => definition.name), [...OPENFAIRYGUI_BACKEND_TOOL_NAMES]);
+	t.deepEqual(
+		OPENFAIRYGUI_BACKEND_TOOL_DEFINITIONS.map((definition) => definition.name),
+		[...OPENFAIRYGUI_BACKEND_TOOL_NAMES],
+	);
 	t.is(new Set(OPENFAIRYGUI_BACKEND_TOOL_NAMES).size, capabilities.data.methods.length);
-	t.is(new Set(OPENFAIRYGUI_BACKEND_TOOL_DEFINITIONS.map((definition) => definition.outputSchema)).size, mappedMethods.length);
+	t.is(
+		new Set(OPENFAIRYGUI_BACKEND_TOOL_DEFINITIONS.map((definition) => definition.outputSchema)).size,
+		mappedMethods.length,
+	);
 	t.false(OPENFAIRYGUI_BACKEND_TOOL_NAMES.some((name) => name.includes('artifact')));
 	for (const name of OPENFAIRYGUI_BACKEND_TOOL_NAMES) {
 		t.true(name.startsWith('openfairygui_backend_'));
@@ -53,17 +59,60 @@ test('MCP P0 tool definitions exactly map backend P2 methods', (t) => {
 });
 
 test('MCP schemas reject unknown transaction kinds and oversized batches', (t) => {
-	const byMethod = new Map(OPENFAIRYGUI_BACKEND_TOOL_DEFINITIONS.map((definition) => [definition.backendMethod, definition]));
+	const byMethod = new Map(
+		OPENFAIRYGUI_BACKEND_TOOL_DEFINITIONS.map((definition) => [definition.backendMethod, definition]),
+	);
 	const applySchema = byMethod.get('applyTransaction')!.inputSchema;
 	t.deepEqual(CONTRACT_SNAPSHOT.tools.preflightTransaction.input, CONTRACT_SNAPSHOT.tools.applyTransaction.input);
-	t.false(applySchema.safeParse({ sessionId: 's', expectedRevision: 0, operations: [{ kind: 'notAnOperation' }] }).success);
-	t.false(applySchema.safeParse({ sessionId: 's', expectedRevision: 0, operations: Array.from({ length: 1_001 }, () => ({ kind: 'removeBranch', selector: { branch: 'x' } })) }).success);
-	t.true(applySchema.safeParse({ sessionId: 's', expectedRevision: 0, operations: [{ kind: 'setDisplayNodeProps', selector: { packageId: 'p', componentResourceId: 'c', displayNodeId: 'n' }, props: { text: 'ok' } }] }).success);
-	t.true(applySchema.safeParse({ sessionId: 's', expectedRevision: 0, operations: [{ kind: 'replaceResourceBytes', selector: { packageId: 'p', resourceId: 'r' }, sourceBytes: [0, 255] }] }).success);
+	t.false(
+		applySchema.safeParse({ sessionId: 's', expectedRevision: 0, operations: [{ kind: 'notAnOperation' }] })
+			.success,
+	);
+	t.false(
+		applySchema.safeParse({
+			sessionId: 's',
+			expectedRevision: 0,
+			operations: Array.from({ length: 1_001 }, () => ({ kind: 'removeBranch', selector: { branch: 'x' } })),
+		}).success,
+	);
+	t.true(
+		applySchema.safeParse({
+			sessionId: 's',
+			expectedRevision: 0,
+			operations: [
+				{
+					kind: 'setDisplayNodeProps',
+					selector: { packageId: 'p', componentResourceId: 'c', displayNodeId: 'n' },
+					props: { text: 'ok' },
+				},
+			],
+		}).success,
+	);
+	t.true(
+		applySchema.safeParse({
+			sessionId: 's',
+			expectedRevision: 0,
+			operations: [
+				{
+					kind: 'replaceResourceBytes',
+					selector: { packageId: 'p', resourceId: 'r' },
+					sourceBytes: Buffer.from([0, 255]).toString('base64'),
+				},
+			],
+		}).success,
+	);
 
 	const projectSchema = byMethod.get('openProjectSession')!.inputSchema;
 	t.false(projectSchema.safeParse({ project: { projectId: 'p' } }).success);
-	t.true(projectSchema.safeParse({ project: createMcpFixtureProject() }).success);
+	const wireProject = structuredClone(createMcpFixtureProject()) as unknown as Record<string, unknown>;
+	for (const pkg of wireProject.packages as Array<{ resources: Array<Record<string, unknown>> }>) {
+		for (const resource of pkg.resources) {
+			if (resource.sourceBytes instanceof Uint8Array) {
+				resource.sourceBytes = Buffer.from(resource.sourceBytes).toString('base64');
+			}
+		}
+	}
+	t.true(projectSchema.safeParse({ project: wireProject }).success);
 });
 
 test('MCP pure UAM sessions cannot materialize or save through the runtime filesystem', async (t) => {
@@ -71,24 +120,33 @@ test('MCP pure UAM sessions cannot materialize or save through the runtime files
 	const fileSystem = new Proxy(createNodeBackendFileSystem(), {
 		get(target, key, receiver) {
 			const value = Reflect.get(target, key, receiver);
-			return typeof value === 'function' ? () => {
-				calls.push(String(key));
-				throw new Error('No runtime filesystem operation is allowed for this memory session.');
-			} : value;
+			return typeof value === 'function'
+				? () => {
+						calls.push(String(key));
+						throw new Error('No runtime filesystem operation is allowed for this memory session.');
+					}
+				: value;
 		},
 	});
 	const runtime = createNodeBackendRuntime({ fileSystem });
 	const opened = await callTool(runtime, 'openfairygui_backend_open_project_session', {
-		project: createMcpFixtureProject(), canonicalProjectPath: 'memory://mcp-project',
+		project: createMcpFixtureProject(),
+		canonicalProjectPath: 'memory://mcp-project',
 	});
 	t.true(opened.ok);
 	const sessionId = (opened.data as { sessionId: string }).sessionId;
 	try {
-		const applied = await callTool(runtime, 'openfairygui_backend_apply_transaction', { sessionId, expectedRevision: 0, operations: [{
-			kind: 'setDisplayNodeProps',
-			selector: { packageId: 'pkg001', componentResourceId: 'cmp001', displayNodeId: 'n1' },
-			props: { text: 'Memory only' },
-		}] });
+		const applied = await callTool(runtime, 'openfairygui_backend_apply_transaction', {
+			sessionId,
+			expectedRevision: 0,
+			operations: [
+				{
+					kind: 'setDisplayNodeProps',
+					selector: { packageId: 'pkg001', componentResourceId: 'cmp001', displayNodeId: 'n1' },
+					props: { text: 'Memory only' },
+				},
+			],
+		});
 		t.true(applied.ok);
 		for (const name of ['openfairygui_backend_save_session', 'openfairygui_backend_materialize_session'] as const) {
 			const result = await callOpenFairyGuiBackendTool(runtime, name, { sessionId, expectedRevision: 1 });
@@ -139,12 +197,11 @@ test('MCP P0 tool annotations reflect backend side effects and non-goals', (t) =
 		'getSession',
 		'getProjectOutline',
 		'queryEntity',
+		'queryDisplayNodes',
 		'readSessionState',
 		'readResourceBytes',
 		'validateSession',
 		'preflightTransaction',
-		'getEvents',
-		'getCacheSnapshot',
 	] as const) {
 		t.true(definitionsByMethod.get(method)?.annotations.readOnlyHint);
 	}
@@ -156,15 +213,26 @@ test('MCP P0 tool annotations reflect backend side effects and non-goals', (t) =
 		'saveSession',
 		'materializeSession',
 		'closeSession',
-		'refreshCache',
 	] as const) {
 		t.false(definitionsByMethod.get(method)?.annotations.readOnlyHint ?? false);
 	}
 
 	const applyTransactionAnnotations = definitionsByMethod.get('applyTransaction')?.annotations;
 	const saveSessionAnnotations = definitionsByMethod.get('saveSession')?.annotations;
-	t.true(Boolean(applyTransactionAnnotations && 'destructiveHint' in applyTransactionAnnotations && applyTransactionAnnotations.destructiveHint));
-	t.true(Boolean(saveSessionAnnotations && 'destructiveHint' in saveSessionAnnotations && saveSessionAnnotations.destructiveHint));
+	t.true(
+		Boolean(
+			applyTransactionAnnotations &&
+				'destructiveHint' in applyTransactionAnnotations &&
+				applyTransactionAnnotations.destructiveHint,
+		),
+	);
+	t.true(
+		Boolean(
+			saveSessionAnnotations &&
+				'destructiveHint' in saveSessionAnnotations &&
+				saveSessionAnnotations.destructiveHint,
+		),
+	);
 });
 
 test('MCP P0 direct tool handler can call every backend P2 method without redefining backend semantics', async (t) => {
@@ -192,9 +260,20 @@ test('MCP P0 direct tool handler can call every backend P2 method without redefi
 		t.true(outline.ok);
 		t.is((outline.data as { revision: number }).revision, 0);
 		const entity = await callTool(runtime, 'openfairygui_backend_query_entity', {
-			sessionId, target: { kind: 'displayNode', selector: { packageId: 'pkg001', componentResourceId: 'cmp001', displayNodeId: 'n1' } },
+			sessionId,
+			target: {
+				kind: 'displayNode',
+				selector: { packageId: 'pkg001', componentResourceId: 'cmp001', displayNodeId: 'n1' },
+			},
 		});
 		t.true(entity.ok);
+		const filtered = await callTool(runtime, 'openfairygui_backend_query_display_nodes', {
+			sessionId,
+			selector: { packageId: 'pkg001', componentResourceId: 'cmp001' },
+			filter: { kind: 'text', name: 'title' },
+		});
+		t.true(filtered.ok);
+		t.is((filtered.data as { nodes: Array<{ id: string }> }).nodes[0]?.id, 'n1');
 		const validation = await callTool(runtime, 'openfairygui_backend_validate_session', { sessionId });
 		t.true(validation.ok);
 
@@ -228,18 +307,6 @@ test('MCP P0 direct tool handler can call every backend P2 method without redefi
 			reason: 'mcp_mapping',
 		});
 		t.true(materialized.ok);
-
-		const events = await callTool(runtime, 'openfairygui_backend_get_events', { sessionId, after: '0', limit: 10 });
-		t.true(events.ok);
-
-		const cache = await callTool(runtime, 'openfairygui_backend_get_cache_snapshot', { sessionId });
-		t.true(cache.ok);
-
-		const refresh = await callTool(runtime, 'openfairygui_backend_refresh_cache', { sessionId, reason: 'manual' });
-		t.true(refresh.ok);
-		t.is((refresh.data as { cacheRevision: number }).cacheRevision, 1);
-		const refreshedCache = await callTool(runtime, 'openfairygui_backend_get_cache_snapshot', { sessionId });
-		t.deepEqual(refreshedCache.data, refresh.data);
 
 		const closed = await callTool(runtime, 'openfairygui_backend_close_session', { sessionId });
 		t.true(closed.ok);

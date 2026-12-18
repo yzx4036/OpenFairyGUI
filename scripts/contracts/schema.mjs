@@ -10,6 +10,10 @@ export const BACKEND = 'packages/backend/src/runtime.ts';
 export const METADATA = 'packages/mcp/src/tool-metadata.ts';
 export const CLI = 'packages/cli/src/contracts.ts';
 export const GENERATED = 'packages/backend/src/generated/contracts.ts';
+/** Runtime envelope table typed as a mirror of the operation contracts; `pnpm typecheck` enforces it. */
+export const OPERATION_SHAPE = 'packages/core/src/uam/preflight/operation-shape.ts';
+/** Core payload table generated from this contract; only the stubbed envelope table imports it. */
+export const CORE_GENERATED = 'packages/core/src/uam/generated/operation-payload-schema.ts';
 
 export function createContractProgram(root = ROOT, sourceOverrides = {}) {
 	const config = ts.readConfigFile(path.join(root, 'tsconfig.json'), ts.sys.readFile);
@@ -23,6 +27,9 @@ export function createContractProgram(root = ROOT, sourceOverrides = {}) {
 		// Canonical types must not depend on whether yesterday's generated value still typechecks.
 		if (relative === GENERATED)
 			return "import type { ContractSnapshot } from '../docs.js'; export declare const CONTRACT_SNAPSHOT: ContractSnapshot;";
+		// Likewise, extracting a changed contract must not wait for its runtime mirror to be updated.
+		if (relative === OPERATION_SHAPE)
+			return "import type { UamTransactionOperation, UamTransactionSupportIssue } from '../transaction-contracts.js'; export declare function validateOperationShapes(operations: unknown, issues: UamTransactionSupportIssue[]): operations is UamTransactionOperation[];";
 		return sourceOverrides[relative] ?? read(file);
 	};
 	const program = ts.createProgram(
@@ -43,7 +50,7 @@ export function createContractProgram(root = ROOT, sourceOverrides = {}) {
 }
 
 /** Only the data types used by our public contracts; unsupported constructs fail closed. */
-export function createSchemaEmitter(checker, root = ROOT, openObjects = false) {
+export function createSchemaEmitter(checker, root = ROOT, openObjects = false, base64 = false) {
 	const definitions = {};
 	const references = new Map();
 	const labels = new Map();
@@ -75,7 +82,7 @@ export function createSchemaEmitter(checker, root = ROOT, openObjects = false) {
 		const prefix = (type.aliasSymbol?.name ?? type.symbol?.name ?? 'Shape')
 			.replace(/[^a-zA-Z0-9_]/g, '')
 			.slice(0, 64);
-		const name = `${prefix}_${createHash('sha256').update(label).digest('hex').slice(0, 10)}${openObjects ? '_read' : ''}`;
+		const name = `${prefix}_${createHash('sha256').update(label).digest('hex').slice(0, 10)}${openObjects ? '_read' : ''}${base64 ? '_wire' : ''}`;
 		assert(!labels.has(name) || labels.get(name) === label, `Schema name collision: ${name}`);
 		labels.set(name, label);
 		const reference = `#/$defs/${name}`;
@@ -83,12 +90,20 @@ export function createSchemaEmitter(checker, root = ROOT, openObjects = false) {
 		definitions[name] = {};
 		let result;
 		if (type.symbol?.name === 'Uint8Array') {
-			result = {
-				type: 'array',
-				items: { type: 'integer', minimum: 0, maximum: 255 },
-				maxItems: 8 * 1024 * 1024,
-				'x-openfairygui-native': 'Uint8Array',
-			};
+			result = base64
+				? {
+						type: 'string',
+						contentEncoding: 'base64',
+						pattern: '^[A-Za-z0-9+/]*={0,2}$',
+						maxLength: 11184812,
+						'x-openfairygui-native': 'Uint8Array',
+					}
+				: {
+						type: 'array',
+						items: { type: 'integer', minimum: 0, maximum: 255 },
+						maxItems: 8 * 1024 * 1024,
+						'x-openfairygui-native': 'Uint8Array',
+					};
 		} else if (type.isUnion()) {
 			result = { anyOf: type.types.filter((member) => !(member.flags & ts.TypeFlags.Undefined)).map(schema) };
 		} else if (checker.isTupleType(type)) {
@@ -152,7 +167,7 @@ export function createSchemaEmitter(checker, root = ROOT, openObjects = false) {
 
 export function exported(program, file, name) {
 	const checker = program.getTypeChecker();
-	const source = program.getSourceFile(path.join(ROOT, file));
+	const source = program.getSourceFile(path.join(program.getCurrentDirectory(), file));
 	assert(source, `Missing contract source: ${file}`);
 	const symbol = checker.getExportsOfModule(checker.getSymbolAtLocation(source)).find((entry) => entry.name === name);
 	assert(symbol, `Missing contract export: ${file}#${name}`);

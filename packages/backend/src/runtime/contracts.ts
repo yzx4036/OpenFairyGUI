@@ -35,14 +35,47 @@ import type { BackendRuntime } from '../runtime.js';
 export type BackendMethodName = keyof BackendRuntime;
 
 export const BACKEND_ENTITY_QUERY_LIMITS = { maxBytes: 262144, maxDepth: 32, maxNodes: 100000 } as const;
+export const BACKEND_BATCH_ENTITY_QUERY_LIMITS = {
+	maxTargets: 50,
+	maxBytes: 262144,
+	maxDepth: 32,
+	maxNodes: 100000,
+} as const;
+export const BACKEND_DISPLAY_NODE_QUERY_LIMITS = {
+	maxBytes: 262144,
+	maxDepth: 32,
+	maxNodes: 100000,
+	defaultLimit: 50,
+	maxLimit: 200,
+} as const;
+export const BACKEND_DISPLAY_NODE_FILTER_FIELDS = [
+	'kind',
+	'name',
+	'nameContains',
+	'text',
+	'textContains',
+	'title',
+	'titleContains',
+	'group',
+	'resourceId',
+	'url',
+	'visible',
+	'locked',
+	'touchable',
+	'hasGears',
+	'hasRelations',
+] as const;
 export const BACKEND_SESSION_READ_LIMITS = {
 	model: { maxBytes: 4194304, maxDepth: 64, maxNodes: 500000 },
 	resourceBytes: 1048576,
 } as const;
 
 /** The public UAM model, excluding only each asset resource's primary sourceBytes. */
-export type BackendSessionResourceModel = UamComponentResource | Omit<UamImageResource, 'sourceBytes'>
-	| Omit<UamMovieClipResource, 'sourceBytes'> | Omit<UamGenericAssetResource, 'sourceBytes'>;
+export type BackendSessionResourceModel =
+	| UamComponentResource
+	| Omit<UamImageResource, 'sourceBytes'>
+	| Omit<UamMovieClipResource, 'sourceBytes'>
+	| Omit<UamGenericAssetResource, 'sourceBytes'>;
 export interface BackendSessionPackageModel extends Omit<UamPackage, 'resources'> {
 	resources: BackendSessionResourceModel[];
 }
@@ -58,7 +91,11 @@ export interface ReadResourceBytesInput {
 	expectedRevision: number;
 	selector: UamResourceSelector;
 }
-export interface BackendSessionStateSnapshot extends Pick<BackendSessionSnapshot, 'sessionId' | 'revision' | 'lastSavedRevision' | 'dirty' | 'uamFidelity'> {
+export interface BackendSessionStateSnapshot
+	extends Pick<
+		BackendSessionSnapshot,
+		'sessionId' | 'revision' | 'lastSavedRevision' | 'dirty' | 'uamFidelity' | 'uamFidelityReport'
+	> {
 	project: BackendSessionProjectModel;
 	readDiagnostics: import('@openfairygui/core').ProjectDiagnostic[];
 	/** Source-read completeness, not a guarantee of resource bytes or downstream usability. */
@@ -75,7 +112,14 @@ export interface SessionReadError {
 	code: 'session_read_failed';
 	message: string;
 	sessionId: string;
-	reason: 'invalid_query' | 'not_found' | 'ambiguous' | 'unsupported_resource' | 'bytes_unavailable' | 'response_budget_exceeded' | 'non_json_value';
+	reason:
+		| 'invalid_query'
+		| 'not_found'
+		| 'ambiguous'
+		| 'unsupported_resource'
+		| 'bytes_unavailable'
+		| 'response_budget_exceeded'
+		| 'non_json_value';
 }
 export interface SessionStaleReadError {
 	code: 'stale_read';
@@ -87,12 +131,26 @@ export interface SessionStaleReadError {
 export const BACKEND_TRANSACTION_PREVIEW_LIMITS = { maxBytes: 262144, maxEntries: 2000 } as const;
 /** Fixed resource projection. Binary content, source bookkeeping and arbitrary metadata are excluded. */
 export const BACKEND_RESOURCE_QUERY_FIELDS = [
-	'kind', 'id', 'name', 'path', 'exported', 'favorite', 'branch', 'branchItemIds',
-	'fileName', 'file', 'dimensions', 'image', 'movieClip',
+	'kind',
+	'id',
+	'name',
+	'path',
+	'exported',
+	'favorite',
+	'branch',
+	'branchItemIds',
+	'fileName',
+	'file',
+	'dimensions',
+	'image',
+	'movieClip',
 ] as const;
-type ResourceQueryFields<T> = Pick<T, Extract<keyof T, typeof BACKEND_RESOURCE_QUERY_FIELDS[number]>>;
-export type BackendResourceSnapshot = ResourceQueryFields<UamImageResource> | ResourceQueryFields<UamMovieClipResource>
-	| ResourceQueryFields<UamGenericAssetResource> | ResourceQueryFields<UamComponentResource>;
+type ResourceQueryFields<T> = Pick<T, Extract<keyof T, (typeof BACKEND_RESOURCE_QUERY_FIELDS)[number]>>;
+export type BackendResourceSnapshot =
+	| ResourceQueryFields<UamImageResource>
+	| ResourceQueryFields<UamMovieClipResource>
+	| ResourceQueryFields<UamGenericAssetResource>
+	| ResourceQueryFields<UamComponentResource>;
 export type BackendComponentSnapshot = Pick<UamComponentModel, 'size' | 'properties' | 'customData'>;
 export type BackendProjectSnapshot = Pick<UamProject, 'projectId' | 'settings'>;
 export interface BackendPackageSnapshot {
@@ -116,7 +174,8 @@ export interface BackendEntitySnapshot {
 	sessionId: string;
 	revision: number;
 	target: BackendEntityTarget;
-	entity: { kind: 'project'; properties: BackendProjectSnapshot }
+	entity:
+		| { kind: 'project'; properties: BackendProjectSnapshot }
 		| { kind: 'package'; properties: BackendPackageSnapshot }
 		| { kind: 'resource'; properties: BackendResourceSnapshot }
 		| { kind: 'component'; properties: BackendComponentSnapshot }
@@ -129,6 +188,96 @@ export interface EntityQueryError {
 	message: string;
 	sessionId: string;
 	reason: 'invalid_query' | 'not_found' | 'ambiguous' | 'response_budget_exceeded' | 'non_json_value';
+}
+export interface DisplayNodeFilter {
+	kind?: UamDisplayNodeKind;
+	name?: string;
+	nameContains?: string;
+	text?: string;
+	textContains?: string;
+	title?: string;
+	titleContains?: string;
+	group?: string;
+	resourceId?: string;
+	url?: string;
+	visible?: boolean;
+	locked?: boolean;
+	touchable?: boolean;
+	hasGears?: boolean;
+	hasRelations?: boolean;
+}
+export interface QueryDisplayNodesInput {
+	sessionId: string;
+	selector: UamComponentSelector;
+	filter?: DisplayNodeFilter;
+	/** Maximum candidate entries to return (default 50, max 200). */
+	limit?: number;
+}
+export interface BackendDisplayNodeCandidate {
+	/** Exact display node ID to pass to queryEntity or mutation selectors. */
+	id: string;
+	name: string;
+	kind: UamDisplayNodeKind;
+	/** Zero-based index in the component's displayList. */
+	index: number;
+	position: { x: number; y: number };
+	size: { width: number; height: number };
+	visible: boolean;
+	locked: boolean;
+	touchable: boolean;
+	group?: string;
+	text?: string;
+	title?: string;
+	resource?: { packageId?: string; resourceId: string };
+	url?: string;
+	gearCount: number;
+	relationCount: number;
+}
+export interface QueryEntitiesInput {
+	sessionId: string;
+	/** Ordered list of 1..50 entity targets to inspect at the same revision. */
+	targets: BackendEntityTarget[];
+}
+export type BackendBatchEntityEntry =
+	| { target: BackendEntityTarget; ok: true; entity: BackendEntitySnapshot['entity'] }
+	| {
+			target: BackendEntityTarget;
+			ok: false;
+			error: { reason: 'invalid_query' | 'not_found' | 'ambiguous'; message: string };
+	  };
+export interface BackendBatchEntitySnapshot {
+	sessionId: string;
+	revision: number;
+	results: BackendBatchEntityEntry[];
+}
+export interface BackendDisplayNodeQueryResult {
+	sessionId: string;
+	revision: number;
+	selector: UamComponentSelector;
+	totalMatched: number;
+	truncated: boolean;
+	nodes: BackendDisplayNodeCandidate[];
+}
+export interface SearchDisplayNodesInput {
+	sessionId: string;
+	/** Optional package ID to scope the search; omit to search across all packages. */
+	packageId?: string;
+	filter?: DisplayNodeFilter;
+	/** Maximum candidate entries to return (default 50, max 200). */
+	limit?: number;
+}
+export interface BackendCrossComponentDisplayNodeCandidate extends BackendDisplayNodeCandidate {
+	packageId: string;
+	componentResourceId: string;
+	componentName: string;
+}
+export interface BackendDisplayNodeSearchResult {
+	sessionId: string;
+	revision: number;
+	packageId?: string;
+	totalMatched: number;
+	truncated: boolean;
+	nodes: BackendCrossComponentDisplayNodeCandidate[];
 }
 
 /** An exclusive lock owned for the lifetime of one backend session. */
@@ -144,6 +293,12 @@ export interface BackendFileStat {
 	isDirectory(): boolean;
 }
 
+/** A committed staged write. Cleanup problems after commit are reported here instead of failing the save. */
+export interface ProjectWriteTransactionResult {
+	/** Previous project copies the host could not remove; the committed project is unaffected. */
+	retainedBackupPaths?: string[];
+}
+
 /** A failed staged write with an explicit outcome for the original project. */
 export class ProjectWriteTransactionError extends Error {
 	public readonly code = 'project_write_transaction_failed';
@@ -152,12 +307,20 @@ export class ProjectWriteTransactionError extends Error {
 	public static is(error: unknown): error is ProjectWriteTransactionError {
 		if (typeof error !== 'object' || error === null) return false;
 		const value = error as Partial<ProjectWriteTransactionError>;
-		return value.code === 'project_write_transaction_failed' && typeof value.message === 'string'
-			&& typeof value.diskMayBePartiallyUpdated === 'boolean'
-			&& Array.isArray(value.recoveryPaths) && value.recoveryPaths.every((path) => typeof path === 'string');
+		return (
+			value.code === 'project_write_transaction_failed' &&
+			typeof value.message === 'string' &&
+			typeof value.diskMayBePartiallyUpdated === 'boolean' &&
+			Array.isArray(value.recoveryPaths) &&
+			value.recoveryPaths.every((path) => typeof path === 'string')
+		);
 	}
 
-	constructor(cause: unknown, public readonly diskMayBePartiallyUpdated: boolean, public readonly recoveryPaths: string[] = []) {
+	constructor(
+		cause: unknown,
+		public readonly diskMayBePartiallyUpdated: boolean,
+		public readonly recoveryPaths: string[] = [],
+	) {
 		super(cause instanceof Error ? cause.message : String(cause), { cause });
 		this.name = 'ProjectWriteTransactionError';
 	}
@@ -172,15 +335,17 @@ export interface BackendFileSystem {
 	writeFileRaw(filePath: string, data: Uint8Array): Promise<void>;
 	mkdir(dirPath: string, options?: { recursive?: boolean }): Promise<void>;
 	resolvePath(filePath: string): Promise<string>;
-	/** Optional host validation before a project is read. Node rejects links anywhere in the project tree. */
+	/** Compare resolved paths case-sensitively. Omitted means case-insensitive comparison. */
+	caseSensitivePaths?: boolean;
+	/** Optional host validation before a project is read. Node rejects links in project-owned assets, settings and project files. */
 	validateProjectRoot?(projectRoot: string): Promise<void>;
-	/** Optional host-specific lock location. Node keeps it beside the project so directory swaps do not move it. */
+	/** Optional host-specific lock location. Node keeps it beside the project. */
 	getSessionLockPath?(canonicalProjectPath: string): string;
 	/** Stages project writes. On failure, throw ProjectWriteTransactionError to report rollback and recovery paths. */
 	runProjectWriteTransaction?(
 		projectRoot: string,
 		write: (stagedFileSystem: BackendFileSystem) => Promise<void>,
-	): Promise<void>;
+	): Promise<ProjectWriteTransactionResult>;
 	acquireSessionLock(lockPath: string): Promise<BackendSessionLock>;
 	unlink(filePath: string): Promise<void>;
 	rmdir(dirPath: string): Promise<void>;
@@ -246,13 +411,47 @@ export interface BackendCapabilities {
 		capabilitySnapshot: true;
 		sessionSnapshot: true;
 		projectOutline: true;
-		entityQuery: { kinds: readonly BackendEntityTarget['kind'][]; projection: 'properties'; sourceBytes: false; limits: typeof BACKEND_ENTITY_QUERY_LIMITS };
+		entityQuery: {
+			kinds: readonly BackendEntityTarget['kind'][];
+			projection: 'properties';
+			sourceBytes: false;
+			limits: typeof BACKEND_ENTITY_QUERY_LIMITS;
+		};
+		batchEntityQuery: {
+			kinds: readonly BackendEntityTarget['kind'][];
+			projection: 'properties';
+			sourceBytes: false;
+			limits: typeof BACKEND_BATCH_ENTITY_QUERY_LIMITS;
+		};
+		displayNodeQuery: {
+			scope: 'component';
+			filterFields: readonly (keyof DisplayNodeFilter)[];
+			projection: 'summary';
+			sourceBytes: false;
+			limits: typeof BACKEND_DISPLAY_NODE_QUERY_LIMITS;
+		};
+		displayNodeSearch: {
+			scope: 'project';
+			filterFields: readonly (keyof DisplayNodeFilter)[];
+			projection: 'summary';
+			sourceBytes: false;
+			limits: typeof BACKEND_DISPLAY_NODE_QUERY_LIMITS;
+		};
 		sessionState: { sourceBytes: false; limits: typeof BACKEND_SESSION_READ_LIMITS.model };
-		resourceBytes: { expectedRevisionRequired: true; hydration: false; maxBytes: typeof BACKEND_SESSION_READ_LIMITS.resourceBytes };
+		resourceBytes: {
+			expectedRevisionRequired: true;
+			hydration: false;
+			maxBytes: typeof BACKEND_SESSION_READ_LIMITS.resourceBytes;
+		};
 		projectValidation: true;
 	};
 	authoring: {
-		preflightTransaction: { mode: 'execute-and-discard'; reservesRevision: false; impact: 'model-diff'; limits: typeof BACKEND_TRANSACTION_PREVIEW_LIMITS };
+		preflightTransaction: {
+			mode: 'execute-and-discard';
+			reservesRevision: false;
+			impact: 'model-diff';
+			limits: typeof BACKEND_TRANSACTION_PREVIEW_LIMITS;
+		};
 		applyTransaction: true;
 		saveSession: true;
 		resourceKinds: readonly string[];
@@ -276,31 +475,49 @@ export interface BackendCapabilities {
 	compatibilityPolicy: typeof BACKEND_COMPATIBILITY_POLICY;
 	runtime: {
 		sessionRuntime: true;
+		/** Open and opening sessions allowed at once; further opens fail with session_limit_exceeded. */
+		maxSessions: number;
+		/** Clean idle sessions are closed after this interval; zero disables expiry. Dirty sessions are retained. */
+		idleSessionTimeoutMs: number;
 		advisoryLocking: true;
 		coordinatedSave: true;
 		atomicSave: boolean;
 		staleRevisionProtection: true;
 		pathPolicy: {
-			canonicalization: 'realpath+normalized-casefold';
+			canonicalization: 'realpath+normalized' | 'realpath+normalized-casefold';
 			sessionIdentity: 'project-root';
 			saveTarget: 'opened-project-only';
 			outputTargets: 'deferred';
 			workspaceBoundary: 'project-root-only';
 		};
-		events: {
-			polling: true;
-			subscriptions: false;
-			retentionLimit: 1000;
-			sequenceScope: 'runtime';
-		};
-		cache: {
-			derivedReadOnly: true;
-			keyedBy: 'sessionId';
-			refreshMode: 'synchronous';
-			sourceOfTruth: false;
-			refreshMethod: 'refreshCache';
-		};
 	};
+}
+
+export type UamFidelityFailureReason = 'incomplete_read' | 'materialize_failed' | 'round_trip_mismatch';
+
+export interface UamFidelityDiffEntry {
+	/** Project-relative path of the differing file or directory. */
+	path: string;
+	kind: 'file' | 'directory';
+	change: 'missing' | 'extra' | 'modified' | 'type_mismatch';
+	/** First differing 1-based line number for text files. */
+	line?: number;
+	/** Bounded excerpt of the source writer line at `line`. */
+	sourceExcerpt?: string;
+	/** Bounded excerpt of the materialized writer line at `line`. */
+	materializedExcerpt?: string;
+}
+
+export interface UamFidelityReport {
+	reason: UamFidelityFailureReason;
+	/** Bounded message when read failed completeness or materialization threw. */
+	errorMessage?: string;
+	/** Total number of differing files and directories detected before truncation. */
+	totalDiffCount: number;
+	/** Bounded list of detected differences, sorted deterministically by path and kind. */
+	diffs: UamFidelityDiffEntry[];
+	/** True when `diffs` was capped to stay within response bounds. */
+	truncated: boolean;
 }
 
 export interface BackendSessionSnapshot {
@@ -310,8 +527,9 @@ export interface BackendSessionSnapshot {
 	lastSavedRevision: number;
 	dirty: boolean;
 	uamFidelity: 'full' | 'unsupported';
+	/** Present when `uamFidelity` is `unsupported` and a bounded failure report was captured. */
+	uamFidelityReport?: UamFidelityReport;
 	lockHeld: boolean;
-	capabilities: BackendCapabilities;
 }
 
 export interface BackendProjectOutline {
@@ -410,6 +628,12 @@ export interface AdvisoryLockConflictError {
 	lockFilePath: string;
 }
 
+export interface SessionLimitExceededError {
+	code: 'session_limit_exceeded';
+	message: string;
+	maxSessions: number;
+}
+
 export interface SessionIdConflictError {
 	code: 'session_id_conflict';
 	message: string;
@@ -434,6 +658,8 @@ export interface UamFidelityUnsupportedError {
 	message: string;
 	sessionId: string;
 	canonicalPathKey: string;
+	/** Bounded structured summary of why UAM fidelity is unsupported. */
+	fidelityReport?: UamFidelityReport;
 }
 
 export interface MaterializeValidationFailedError {
@@ -460,50 +686,6 @@ export interface MaterializeWriteFailedError {
 	recoveryPaths?: string[];
 }
 
-export type BackendEventKind =
-	| 'session.opened'
-	| 'transaction.applied'
-	| 'transaction.rejected'
-	| 'save.started'
-	| 'save.completed'
-	| 'save.failed'
-	| 'session.closeRequested'
-	| 'session.closed'
-	| 'cache.invalidated'
-	| 'cache.updated';
-
-export interface BackendEvent {
-	sequence: number;
-	kind: BackendEventKind;
-	timestamp: string;
-	sessionId?: string;
-	canonicalPathKey?: string;
-	revision?: number;
-	cacheRevision?: number;
-	diagnostics: BackendDiagnostic[];
-	payload?: unknown;
-}
-
-export interface GetEventsInput {
-	sessionId: string;
-	after?: string;
-	limit?: number;
-}
-
-export interface GetEventsSnapshot {
-	events: BackendEvent[];
-	oldestSequence: number;
-	currentSequence: number;
-	cursorExpired: boolean;
-}
-
-export interface EventCursorInvalidError {
-	code: 'event_cursor_invalid';
-	message: string;
-	sessionId: string;
-	after: string;
-}
-
 export interface BackendCapabilityUnavailableError {
 	code: 'capability_unavailable';
 	message: string;
@@ -511,35 +693,6 @@ export interface BackendCapabilityUnavailableError {
 	requiredAdapter?: 'BackendFileSystem';
 	requiredHost?: 'node';
 	bridgeBoundary?: 'external-bridge';
-}
-
-export interface BackendCacheSnapshot {
-	cacheRevision: number;
-	entries: BackendCacheEntry[];
-}
-
-export interface BackendCacheEntry {
-	canonicalPathKey: string;
-	sessionId?: string;
-	revision: number;
-	lastSavedRevision: number;
-	dirty: boolean;
-	valid: boolean;
-	indexedAt: string;
-	summary: {
-		resourceCount: number;
-		packageCount?: number;
-		diagnostics: BackendDiagnostic[];
-	};
-}
-
-export interface GetCacheSnapshotInput {
-	sessionId: string;
-}
-
-export interface RefreshCacheInput {
-	sessionId: string;
-	reason?: 'manual' | 'session_open' | 'after_save';
 }
 
 export type BackendError =
@@ -550,6 +703,7 @@ export type BackendError =
 	| SessionReadError
 	| SessionStaleReadError
 	| SessionIdConflictError
+	| SessionLimitExceededError
 	| SessionStaleWriteError
 	| InProcessLockConflictError
 	| AdvisoryLockConflictError
@@ -558,7 +712,6 @@ export type BackendError =
 	| MaterializeValidationFailedError
 	| MaterializeWriteFailedError
 	| PathPolicyViolationError
-	| EventCursorInvalidError
 	| BackendCapabilityUnavailableError
 	| ProjectRootNotAllowedError
 	| ProjectOpenFailedError
@@ -570,8 +723,20 @@ export interface ProjectRootNotAllowedError {
 	projectPath: string;
 }
 
+export type ProjectOpenFailureReason =
+	| 'project_not_found'
+	| 'not_a_project_file'
+	| 'no_project_file'
+	| 'multiple_project_files'
+	| 'symbolic_link_unsupported'
+	| 'access_denied'
+	| 'project_read_failed'
+	| 'unknown';
+
 export interface ProjectOpenFailedError {
 	code: 'project_open_failed';
+	/** Why the project could not be opened; `unknown` keeps unexpected exception details out of the result. */
+	reason: ProjectOpenFailureReason;
 	message: string;
 	projectPath: string;
 }
@@ -667,6 +832,10 @@ export interface MaterializeSessionInput {
 export interface BackendRuntimeOptions {
 	fileSystem?: BackendFileSystem;
 	host?: BackendHostAdapter;
-	/** Canonical filesystem roots available to file-backed sessions. Omit for unrestricted library use. */
+	/** Canonical filesystem roots available to file-backed sessions. Omit for unrestricted library use; an empty list allows no roots. */
 	allowedProjectRoots?: readonly string[];
+	/** Maximum open sessions, each holding its project in memory. Defaults to 32. */
+	maxSessions?: number;
+	/** Close clean idle sessions after this interval. Defaults to 30 minutes; zero disables expiry. */
+	idleSessionTimeoutMs?: number;
 }

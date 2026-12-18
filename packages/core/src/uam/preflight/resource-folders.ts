@@ -7,7 +7,7 @@ import type {
 } from '../transaction-contracts.js';
 import { findPackageSpec } from '../transaction-shared.js';
 import { pushSupportIssue } from './support.js';
-import { isPlainRecord, isIntegerBetween, isSafePackageName } from './values.js';
+import { isPlainRecord, isIntegerBetween, isSafePackageName, describeValue } from './values.js';
 import { primaryResourceFileName } from './resources.js';
 
 export function isSafeResourceFolderPath(value: string, allowRoot = false): boolean {
@@ -28,19 +28,23 @@ export function findResourceFolder(project: UamProject, selector: UamResourceFol
 }
 
 export function folderContainsItems(pkg: UamPackage, branch: string, path: string): boolean {
-	return pkg.folders.some((folder) => (
-		folder.branch === branch && folder.path !== path && folder.path.startsWith(path)
-	)) || pkg.resources.some((resource) => (
-		resource.branch === branch && normalizeResourceFolderPath(resource.path).startsWith(path)
-	));
+	return (
+		pkg.folders.some(
+			(folder) => folder.branch === branch && folder.path !== path && folder.path.startsWith(path),
+		) ||
+		pkg.resources.some(
+			(resource) => resource.branch === branch && normalizeResourceFolderPath(resource.path).startsWith(path),
+		)
+	);
 }
 
 export function folderPathConflictsWithResource(pkg: UamPackage, branch: string, path: string): boolean {
 	const folderTarget = path.replace(/^\/+|\/+$/g, '');
 	return pkg.resources.some((resource) => {
 		if (resource.branch !== branch) return false;
-		const fileName = resource.kind === 'component' ? `${resource.name}.xml` : primaryResourceFileName(resource);
-		return normalizeResourceFolderPath(`${resource.path}/${fileName}`).slice(1, -1) === folderTarget;
+		const fileName =
+			resource.kind === 'component' ? `${describeValue(resource.name)}.xml` : primaryResourceFileName(resource);
+		return normalizeResourceFolderPath(`${describeValue(resource.path)}/${fileName}`).slice(1, -1) === folderTarget;
 	});
 }
 
@@ -72,7 +76,7 @@ export function validateResourceFolderSelector(
 			issues,
 			'invalid_resource_folder_selector',
 			path,
-			`Resource folder "${folderBranch(selector)}:${selector.path}" was not found in package "${selector.packageId}".`,
+			`Resource folder "${folderBranch(selector)}:${selector.path}" was not found in package "${describeValue(selector.packageId)}".`,
 			{ operationKind },
 		);
 	}
@@ -104,14 +108,20 @@ export function validateResourceFolderAtlas(
 	issues: UamTransactionSupportIssue[],
 	operationKind: UamTransactionOperation['kind'],
 ): atlas is string {
-	if (typeof atlas === 'string'
-		&& (atlas === '' || (/^(0|[1-9]\d*)$/.test(atlas) && Number(atlas) <= maxAtlasIndex))
-	) return true;
+	if (
+		typeof atlas === 'string' &&
+		(atlas === '' ||
+			atlas === 'alone' ||
+			atlas === 'alone_npot' ||
+			atlas === 'alone_mof' ||
+			(/^(0|[1-9]\d*)$/.test(atlas) && Number(atlas) <= maxAtlasIndex))
+	)
+		return true;
 	pushSupportIssue(
 		issues,
 		'invalid_resource_folder_atlas',
 		path,
-		`Resource folder atlas must be empty or a canonical slot index from 0 to ${maxAtlasIndex}.`,
+		`Resource folder atlas must be empty, "alone", "alone_npot", "alone_mof", or a canonical slot index from 0 to ${maxAtlasIndex}.`,
 		{ operationKind },
 	);
 	return false;

@@ -180,6 +180,31 @@
 
 ---
 
+## 2026-12-18 → merge upstream-release → test-merge（v0.6.3 → v0.10.0）
+
+- **上游基线**: `c136110`（上游 main / v0.10.0 tip；含 v0.7.0、v0.7.1、v0.8.0、v0.8.1、v0.9.0、v0.10.0-rc.1、v0.10.0 共 106 个上游提交）
+- **起点**: test-merge `6a72421` 为空集祖先，先快进到 develop `acfc058`，再合入 upstream-release → 合并提交 `60e17dc`
+- **冲突文件（18）**: `.github/workflows/release.yml`、`AGENTS.md`、`agent/impact-map.json`、`docs/.vitepress/config.ts`、`docs/architecture-overview.md`、`docs/en/architecture-overview.md`、`docs/en/guide/contracts.md`、`docs/guide/contracts.md`、`docs/guide/packages.md`、`packages/backend/src/diagnostics.ts`、`packages/backend/src/generated/contracts.ts`、`packages/backend/src/generated/docs.ts`、`packages/backend/test/diagnostics-envelope.integration.test.ts`、`packages/cli/src/commands/publish.ts`、`packages/core/src/uam/validate.ts`、`packages/functions/src/restore.ts`、`packages/functions/test/plugins.test.ts`、`packages/functions/test/publish.test.ts`
+- **取舍决策**:
+  - `functions/restore.ts`：保留本地扫描块（bytes 子文件夹两遍扫描 + 规范路径边界校验）；上游 v0.10 改为纯扁平扫描 → 本地优先（本地实现为其超集）。
+  - `backend/diagnostics.ts`、`core/uam/validate.ts`：以上游新结构为底，移植本地 `top_view_opaque_blocks_touches`（含 `pushIssue` severity 参数与 `readRemarkSegment`）；上游下线的 `event_cursor_invalid` / `CacheService` / `EventService` 采纳删除（本地从未改动这些模块，无本地内容损失）。
+  - `cli/publish.ts`：采纳上游 `--json` 输出、参数校验（`parseProjectType` / `parsePackageFilterOption` 等）与 `--no-plugins`；保留本地 `--plugin` 目录加载（显式 `--plugin` 优先于 `--no-plugins`，`--json` 下插件日志不写 stdout）。
+  - `functions/test/publish.test.ts`、`plugins.test.ts`：本地 `{PkgName}/` 子目录路径断言与上游新增语义断言逐块组合；另修 3 个子目录路径假设（onPublishStart 计划、Cocos2dx bytes 命名、合并分支骨架 sidecar）。
+  - 文档 / `docs/.vitepress/config.ts` / `agent/impact-map.json`：采纳上游重写，补回 fork 的 codegen 模块行、impact-map `codegen` 测试组与「Fork 定制」侧栏；`AGENTS.md` impact 表由 `pnpm test:changed --matrix` 重新生成。
+  - `packages/backend/src/generated/*`、`docs/guide/contracts.md`：由 `pnpm contracts:generate` 重新生成，不手改。
+  - 本地适配：`scripts/check-guidance.mjs` 豁免 6 个 fork 专属文档的英文对照检查；`package.json` 恢复 `lint` 别名；`release.yml` 保留 codegen 打包；`functions/src/restore-internals/asset-output.ts` 的 `resolveAlphaAtlasFile` 改用 package-aware `resolvePackageSourceFile`。
+- **验证**: `pnpm test` 769 ✅；`pnpm typecheck` ✅；`pnpm lint:ci` ✅；`pnpm docs:check` ✅；`pnpm test:repo` ✅；`pnpm docs:build` ✅；`pnpm build` ✅；`pnpm pack:check` ✅。
+
+---
+
+## 2026-12-18 → fork 发布 `y0-v0.3.0`
+
+- **tag**: `y0-v0.3.0`（annotated，指向发布时 main HEAD）
+- **内容快照**: 上游 v0.10.0 基线（`BACKEND_CONTRACT_VERSION 4.0.0`、纯 ESM、轻量独占锁、base64 wire bytes）+ 全部 Y0Studio 定制：bytes 按包子文件夹发布/还原（含路径边界校验）、et-fui-codegen 插件与 CLI `--plugin`、`@openfairygui/codegen` 包、Top 层 View opaque 点击拦截告警（`top_view_opaque_blocks_touches`）、`PublishSettings.pluginsDir`。
+- **验证**: 合并后全量 769 tests passed；typecheck / lint:ci / docs:check / test:repo / docs:build / build / pack:check 全绿。
+
+---
+
 ## 维护约定
 
 | 项目 | 约定 |

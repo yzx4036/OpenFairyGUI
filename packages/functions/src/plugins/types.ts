@@ -30,7 +30,7 @@ export interface ICodeWriterConfig {
 
 export interface CodeWriter {
 	writeMark(): void;
-	writeln(fmt?: string, ...args: any[]): CodeWriter;
+	writeln(fmt?: string, ...args: unknown[]): CodeWriter;
 	startBlock(): CodeWriter;
 	endBlock(): CodeWriter;
 	incIndent(): CodeWriter;
@@ -41,7 +41,11 @@ export interface CodeWriter {
 }
 
 export interface Plugin {
-	genCode?: (doc: Document, settings: Required<CliCodeGenerationSettings>, options: PublishCodeGenerationOptions) => MaybePromise<void>;
+	genCode?: (
+		doc: Document,
+		settings: Required<CliCodeGenerationSettings>,
+		options: PublishCodeGenerationOptions,
+	) => MaybePromise<void>;
 	onPublishStart?: (doc: Document, options: PublishOptions) => MaybePromise<void>;
 	onPublishEnd?: (doc: Document, options: PublishOptions) => MaybePromise<void>;
 }

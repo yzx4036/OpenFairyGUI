@@ -5,6 +5,6 @@ export function fnv1a31(value: string): number {
 		hash ^= value.charCodeAt(index);
 		hash = Math.imul(hash, 0x01000193);
 	}
-	const positive = hash >>> 0 & 0x7fffffff;
+	const positive = (hash >>> 0) & 0x7fffffff;
 	return positive === 0 ? 1 : positive;
 }
